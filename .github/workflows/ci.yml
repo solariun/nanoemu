@@ -17,13 +17,27 @@ jobs:
 
     steps:
     - uses: actions/checkout@v5
-
-    - name: Install ncurses (Linux)
-      if: runner.os == 'Linux'
-      run: sudo apt-get update && sudo apt-get install -y libncurses-dev
+      with:
+        submodules: recursive
 
     - name: Build
       run: make CXXFLAGS="-std=c++11 -O2 -Wall -Wextra -Wno-unused-parameter -Werror"
+
+    - name: Self-test (emulator, scope maths, DWARF variables, UI offscreen)
+      run: make CXXFLAGS="-O2 -Wall -Wextra -Wno-unused-parameter -Werror" test
+
+    - name: Arduino Mega 2560 (picked from the .elf)
+      run: |
+        ./nanoemu -H 1.2 examples/mega/mega.elf > out.txt 2> stats.txt
+        cat out.txt stats.txt
+        grep -q "far table sum = 44" out.txt
+        grep -q "^46$" out.txt
+
+    - name: ATtiny2313 (picked from the .elf)
+      run: |
+        ./nanoemu -H 1 examples/attiny2313/tiny.elf > out.txt 2> stats.txt
+        cat out.txt stats.txt
+        grep -q "Hello from ATtiny2313!" out.txt
 
     - name: Assembly self-test (CPU, UART, timers, ADC, interrupts)
       run: |

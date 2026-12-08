@@ -21,8 +21,9 @@ endif
 
 CXX      ?= c++
 GRAPHICX ?= external/Graphicx
-CXXFLAGS ?= -O2
-CXXFLAGS += -std=c++11 -Wall -Wextra -Wno-unused-parameter -MMD -MP -I$(GRAPHICX)/include -isystem $(GRAPHICX)/third_party
+CXXFLAGS ?= -O2 -Wall -Wextra -Wno-unused-parameter
+# Always added, even when CXXFLAGS is given on the command line (make CXXFLAGS="-O2 -Werror").
+NANO_FLAGS = -std=c++11 -MMD -MP -I$(GRAPHICX)/include -isystem $(GRAPHICX)/third_party
 
 ifeq ($(shell uname),Darwin)
 LIBS =
@@ -45,7 +46,7 @@ all: nanoemu
 
 build/gfx/%.o: $(GRAPHICX)/src/%.cpp
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
+	$(CXX) $(NANO_FLAGS) $(CXXFLAGS) -c $< -o $@
 
 $(LIB_GFX): $(GFX_OBJS)
 	@mkdir -p $(dir $@)
@@ -53,11 +54,11 @@ $(LIB_GFX): $(GFX_OBJS)
 	ar rcs $@ $^
 
 nanoemu: nanoemu.cpp $(HEADERS) $(LIB_GFX)
-	$(CXX) $(CXXFLAGS) -o $@ nanoemu.cpp $(LIB_GFX) $(LIBS)
+	$(CXX) $(NANO_FLAGS) $(CXXFLAGS) -o $@ nanoemu.cpp $(LIB_GFX) $(LIBS)
 
 bin/test_nanoemu: tests/test_nanoemu.cpp $(HEADERS) $(LIB_GFX)
 	@mkdir -p bin
-	$(CXX) $(CXXFLAGS) -o $@ tests/test_nanoemu.cpp $(LIB_GFX) $(LIBS)
+	$(CXX) $(NANO_FLAGS) $(CXXFLAGS) -o $@ tests/test_nanoemu.cpp $(LIB_GFX) $(LIBS)
 
 test: bin/test_nanoemu
 	./bin/test_nanoemu
@@ -70,7 +71,7 @@ examples:
 .PHONY: logos
 bin/logo: tools/logo.cpp $(LIB_GFX)
 	@mkdir -p bin
-	$(CXX) $(CXXFLAGS) -I$(GRAPHICX)/src -o $@ tools/logo.cpp $(LIB_GFX) $(LIBS)
+	$(CXX) $(NANO_FLAGS) $(CXXFLAGS) -I$(GRAPHICX)/src -o $@ tools/logo.cpp $(LIB_GFX) $(LIBS)
 
 logos: bin/logo
 	@mkdir -p logos
