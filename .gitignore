@@ -3,3 +3,7 @@
 *.obj
 *.eep.hex
 .DS_Store
+/build/
+/bin/
+/nanoemu.d
+/nanoemu.dSYM/

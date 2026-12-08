@@ -1,5 +1,5 @@
 #!/bin/sh
-# Optional helper: compile the example sketches for the Arduino Nano with
+# Optional helper: compile the example sketches (mega/ for the Arduino Mega 2560, the rest for the Nano) with
 # arduino-cli (Arduino manages its own toolchain) and drop .hex/.elf/.bin next
 # to each sketch. nanoemu itself does not need any of this.
 # Requires: arduino-cli + `arduino-cli core install arduino:avr`.
@@ -19,7 +19,9 @@ for s in */; do
   [ -f "$s/$s.ino" ] || continue
   out=$(mktemp -d)
   # shellcheck disable=SC2086
-  arduino-cli compile --fqbn arduino:avr:nano $EXTRA --output-dir "$out" "$s" >/dev/null
+  fqbn=arduino:avr:nano
+  [ "$s" = mega ] && fqbn=arduino:avr:mega:cpu=atmega2560
+  arduino-cli compile --fqbn $fqbn $EXTRA --output-dir "$out" "$s" >/dev/null
   cp "$out/$s.ino.hex" "$s/$s.hex"
   cp "$out/$s.ino.elf" "$s/$s.elf"
   [ -f "$out/$s.ino.bin" ] && cp "$out/$s.ino.bin" "$s/$s.bin"

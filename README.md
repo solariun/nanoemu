@@ -1,187 +1,243 @@
-# nanoemu
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="logos/nanoemu-logo-on-dark.svg">
+    <img alt="nanoemu" src="logos/nanoemu-logo-on-light.svg" width="440">
+  </picture>
+</p>
 
-An **Arduino Nano (ATmega328P @ 16 MHz) emulator** with a full terminal UI. It's a single C++11 file with no dependencies beyond ncurses.
+An **AVR emulator and debugger for the terminal**: Arduino Nano (ATmega328P), Arduino Mega 2560 (ATmega2560) and
+ATtiny2313 / 2313A. It runs the firmware you build with the Arduino tools (`.hex`, `.elf` or `.bin`) and shows the
+board, the source line being executed, the **variables in scope** (locals, arguments, statics, globals), the
+registers, memory, peripherals and a serial console. At the bottom is an **oscilloscope / logic analyzer** with
+triggers, cursors, measurements, and an FFT and waterfall of any channel, digital pins included.
 
-```
-┌─ CPU ──────────┐┌─ ARDUINO NANO  ATmega328P @ 16 MHz ─────────────────┐┌─ PINS ──────────────┐
-│ PC / SP / SREG ││        50%            25%          RX   TX           ││ D0..D13, A0..A7     │
-│ cycles, time   ││  D12 D11 D10 D9 D8 D7 D6 D5 D4 D3 D2 GND RST RX0 TX1 ││ mode, level, drive, │
-│ real-time rate ││   ○   ○   ○  ●  ○  ○  ●  ○  ○  ○  ○  ■   ■   ●   ●   ││ analog value        │
-├─ REGISTERS ────┤│ USB   L PWR      [ATMEGA328P]        (o)  ICSP      │├─ PERIPHERALS ───────┤
-│ r0..r31, X Y Z ││   ●   ■   ■  ○  ○  ○  ○  ○  ○  ○  ○  ■   ■   ■   ■   ││ T0/T1/T2, UART, ADC │
-├─ CODE ─────────┤│  D13 3V3 REF A0 A1 A2 A3 A4 A5 A6 A7 5V  RST GND VIN ││ EEPROM, WDT, IRQs   │
-│ live disasm    │├─ SERIAL  115200 baud  pty /dev/ttys004 ──────────────┤│                     │
-│                ││ serial console + input line                          ││                     │
-└────────────────┘└──────────────────────────────────────────────────────┘└─────────────────────┘
-┌─ LOGIC ANALYZER  (all 20 digital pins, freq + duty per pin, time cursor, trigger) ──────────────┐
-│ D6  PWM  976.6Hz 25%  ┌┐   ┌┐   ┌┐   ┌┐   ┌┐   ┌┐   ┌┐   ┌┐   ┌┐   ┌┐   ┌┐   ┌┐   ┌┐   ┌┐       │
-│                     ──┘└───┘└───┘└───┘└───┘└───┘└───┘└───┘└───┘└───┘└───┘└───┘└───┘└───       │
-└────────────────────────────────────────────────────────────────────────────────────────────────┘
-```
+Strict C++11, no third-party libraries. The interface is built with [Graphicx](https://github.com/solariun/Graphicx)
+widgets (a git submodule).
+
+![nanoemu running the demo sketch](docs/img/nanoemu.png)
 
 ## Build
 
 ```bash
-make            # macOS: links -lncurses, Linux: -lncursesw -lutil
+git clone --recursive https://github.com/solariun/nanoemu.git
+cd nanoemu
+make            # fetches / updates the submodules first, then builds ./nanoemu
+make test       # the self-test (emulator, scope maths, the UI offscreen)
 ```
 
-Or build it directly:
+- Every `make` first runs `git submodule update --init --recursive`. Use `make UPDATE=0` to leave the submodules alone,
+  for example offline or while you work inside `external/Graphicx`.
+- `GRAPHICX=path` builds against another Graphicx checkout.
+- Sanitizers: `make clean && CXXFLAGS="-O1 -g -fsanitize=address,undefined" make test`. Clean first, because a build
+  that mixes instrumented and plain objects gives false reports.
 
-```bash
-c++ -std=c++11 -O2 -o nanoemu nanoemu.cpp -lncurses
-```
+macOS and Linux. Use a terminal of at least 110×34; 180×50 or larger looks best.
 
 ## Run
 
 ```bash
-./nanoemu examples/asmtest/asmtest.hex
-./nanoemu sketch.ino.bin          # raw flash image
-./nanoemu sketch.ino.elf          # ELF from avr-gcc / arduino-cli
-./nanoemu -b loop sketch.ino.elf  # source view + stop when loop() is reached
-./nanoemu -b main.ino:42 -b 0x1a4 firm.elf   # breakpoints by file:line or byte address
-./nanoemu --serial firm.hex       # no TUI: real time, serial ↔ stdin/stdout, Ctrl-C stops
-./nanoemu -c --speed 0 -H 5 firm.hex  # the same, as fast as possible, stop after 5 simulated s
-./nanoemu -H 2 -i "ping" firm.hex # headless: 2 s simulated, serial → stdout (good for CI)
+./nanoemu examples/demo/demo.elf              # Nano: the demo sketch
+./nanoemu examples/mega/mega.elf              # Mega 2560: picked from the .elf by itself
+./nanoemu examples/attiny2313/tiny.elf        # ATtiny2313: also picked from the .elf
+./nanoemu --mcu mega firmware.hex             # a .hex has no architecture: say which chip
+./nanoemu --freq 20M firm.elf                 # a clock other than 16 MHz (the firmware's F_CPU)
+./nanoemu -b loop sketch.ino.elf              # stop when loop() is reached
+./nanoemu -b main.ino:42 -b 0x1a4 firm.elf    # breakpoints by file:line or byte address
+./nanoemu -w fade -w presses:u32 demo.elf     # watch variables from the start
+./nanoemu --serial firm.hex                   # no UI: real time, serial ↔ stdin/stdout, Ctrl-C stops
+./nanoemu -c --speed 0 -H 5 firm.hex          # the same as fast as possible, stop after 5 simulated s
+./nanoemu -H 2 -i "ping" firm.hex             # headless: 2 s simulated, serial → stdout (good for CI)
 ```
 
-Use a terminal of at least 110×34. 180×50 or larger looks best.
+`./nanoemu -h` lists every option.
 
-### Keys
+## Boards
+
+| Board | Chip | Select it with | Emulated |
+|---|---|---|---|
+| Arduino Nano (default) | ATmega328P | `--mcu nano` | 32 KB flash, 2 KB SRAM, 1 KB EEPROM; ports B C D; Timer0/1/2; USART0; ADC0..7; INT0/1, PCINT0..2; watchdog; SPI/TWI stubs |
+| Arduino Mega 2560 | ATmega2560 | `--mcu mega`, an avr6 `.elf` | 256 KB flash (3-byte return addresses, `EIJMP`/`EICALL`, `ELPM` with `RAMPZ`), 8 KB SRAM, 4 KB EEPROM; ports A..L (D0..D53, A0..A15); Timer0..5; USART0; ADC0..15; INT0..7, PCINT0..2 |
+| ATtiny2313 / 2313A | ATtiny2313 | `--mcu attiny2313`, an avr25 `.elf` | 2 KB flash, 128 B SRAM, 128 B EEPROM; ports A B D; Timer0/1; USART; INT0/1, PCINT (port B); watchdog |
+
+The **Board** menu switches the chip while the program runs. It builds a new machine and reloads the firmware on it.
+When the firmware was built for another chip, a notice says which one.
+
+![Arduino Mega 2560](docs/img/mega.png)
+
+Not emulated on the Mega: USART1..3, the C channels of Timers 1, 3, 4 and 5 (D44 does not show PWM), and real SPI/TWI
+devices. The ATtiny2313A runs on the ATtiny2313 model; its extra pin-change vectors (ports A and D) are not emulated.
+
+### ATtiny2313 pinout
+
+ATtiny2313 support and `--freq` were contributed by **Alissa Fujimoto** (branch `feat/attiny2313`).
+
+The board becomes the 20-pin DIP. The PINS panel and the scope name the pins D0..D17:
+
+```
+                  ┌───────┬─┬───────┐
+ PA2 (RESET) D17 ─┤ 1     └─┘    20 ├─ VCC
+ PD0 (RXD)   D0  ─┤ 2            19 ├─ D14 PB7 (SCK)
+ PD1 (TXD)   D1  ─┤ 3            18 ├─ D13 PB6 (MISO)
+ PA1 (XTAL2) D16 ─┤ 4            17 ├─ D12 PB5 (MOSI)
+ PA0 (XTAL1) D15 ─┤ 5   ATtiny   16 ├─ D11 PB4 (OC1B)
+ PD2 (INT0)  D2  ─┤ 6    2313    15 ├─ D10 PB3 (OC1A)
+ PD3 (INT1)  D3  ─┤ 7            14 ├─ D9  PB2 (OC0A)
+ PD4 (T0)    D4  ─┤ 8            13 ├─ D8  PB1 (AIN1)
+ PD5 (OC0B)  D5  ─┤ 9            12 ├─ D7  PB0 (AIN0)
+ GND             ─┤ 10           11 ├─ D6  PD6 (ICP)
+                  └─────────────────┘
+```
+
+Emulated: GPIO and pull-ups on every pin, the USART on PD0/PD1, INT0/INT1 on PD2/PD3, PWM on OC0A, OC0B, OC1A and
+OC1B, and pin-change interrupts on PB0..PB7. RESET, XTAL, T0, ICP, AIN and USI are not emulated, so those pins are
+plain GPIO. PA2 is the reset pin unless the RSTDISBL fuse is set; nanoemu treats it as GPIO.
+
+![ATtiny2313 running examples/attiny2313](docs/img/attiny2313.png)
+
+### The clock
+
+The clock is 16 MHz unless `--freq` says otherwise (`--freq 20M`, `8M`, `16000000`). Pass the firmware's `F_CPU`:
+a 20 MHz build run at 16 MHz has its delays, timers and baud rate 20 % slow (9600 baud shows as 7692).
+
+## The screen
+
+- **Left:** CPU state (PC, SP, SREG, cycles, time, rate), the 32 registers and X/Y/Z, and the disassembly from the PC.
+- **Centre:**
+  - the board picture, with live pin levels, PWM duty and ADC voltages;
+  - the **SOURCE** panel with the line of your code being run;
+  - **VARIABLES**, with three tabs: Locals, Watches and Globals;
+  - the **SERIAL** console with an input line.
+- **Right:** the pins table, memory (an SRAM map, ROM and EEPROM use) and the peripherals (timers, UART, ADC,
+  watchdog, interrupts).
+- **Bottom:** the scope.
+
+### Variables: Locals, Watches, Globals
+
+![The Locals view stopped in loop() on the Mega](docs/img/locals.png)
+
+**Locals** works like the variables view of a desktop debugger. It reads the `.elf`'s DWARF information and shows
+what is in scope at the PC:
+
+- **One group per function.** It starts with the innermost function. Functions the compiler inlined have their own
+  group, marked with the line they were inlined at. Lexical blocks are merged into their function.
+- **Arguments, then locals.** Each shows its value, type and where it lives (`@r24` for a register, `@21F6` for a stack
+  or SRAM address). A variable that is not live at the PC shows why, for example `<optimized out>` or `<not live here>`.
+- **The statics of those functions, then the sketch's globals.** The Arduino core's globals are in a separate group,
+  closed by default.
+- **Structs, classes, unions and arrays expand** (→ or a click on ▸) to their members and elements. Pointers show the
+  address and the value they point to (a `char*` shows its string). Enums show their names; bit fields work.
+- **Changed values** are highlighted for a second.
+- **Enter** on a global or static adds it to the watches.
+
+It understands DWARF 2 to 5, including the mix avr-gcc emits with `-flto`: location lists, frame bases, register
+pairs and pieces. Locals need an `.elf` built with `-g`, which is what the Arduino tools build.
+
+**Watches** are variables you choose (`w`, or `-w` on the command line): `name[:type]` or `0xADDR[:type|bytes]`, with
+types u8 i8 u16 i16 u32 i32 float hex str. A short name such as `fade` finds `loop()::fade`. Every write to a watched
+variable is logged, so a numeric watch can be a scope channel with its FFT, statistics and triggers (Enter toggles
+that). `e` edits the value in RAM, `y` changes the type, Delete removes it.
+
+**Globals** lists every SRAM symbol in the `.elf` with its value; Enter watches one.
+
+### The scope
+
+![The scope expanded, with the FFT and waterfall of a PWM pin](docs/img/scope.png)
+
+The lanes are the active pins (outputs, PWM, UART, pins that changed), the ADC inputs being converted, and the watched
+variables you put on the scope. `g` shows every channel. Select a channel with ↑↓ or a click; the panel on the right
+then shows:
+
+- **Measurements:** level, frequency, period, duty, crest (high time) with its spread, low time, edges and the last
+  edge. A PWM pin also shows its timer, mode, prescaler and OCR/TOP, and the frequency those settings should give. An
+  analog channel or variable shows min/max/mean/RMS/peak-to-peak; TX/RX show the baud rate and byte counts.
+- **FFT** of the visible window, digital channels included: Hann window, dB, with the peak frequency.
+- **Waterfall:** the FFT over time.
+
+Controls (the buttons above the lanes do the same):
+
+| Key | |
+|---|---|
+| `x` | expand the scope to the whole screen and back |
+| `[` `]` | time/div, 1 µs to 2 s |
+| `t` | trigger edge: off, rising, falling, both. It acts on the selected channel; for an analog channel or variable it is a level crossing |
+| `m` | trigger mode: auto, normal, single |
+| `o` | arm a single capture |
+| `p` | trigger position: 10, 50 or 90 % |
+| `h` | stop / run the display |
+| `u` | cursors A and B (← → move A, Shift+← → move B); the panel shows Δt and 1/Δt |
+| `z` | FFT and waterfall on/off |
+| PgUp PgDn | pan back through history; Home returns to live |
+| wheel | time/div |
+
+## Keys
+
+`?` or F1 shows them all, and every action is also in the menus.
 
 | Key | Action |
 |---|---|
-| `SPACE` | run / pause |
-| `s` | tap: run one instruction (pauses); quick taps still step one at a time. Hold: run slowly, at 0.0001× by default (`--hold-speed X` changes it; `--hold-speed 0` uses the current speed), while the key is down, and pause right after it comes up; a breakpoint stops it even while held. A terminal reports no key release, so holding is recognized from the keyboard's auto-repeat (two presses in a row under 0.12 s apart), and the release from a pause of twice the repeat interval (60–200 ms). If the system's key repeat is set slower than 0.12 s, holding works as repeated steps |
-| `r` | restart (hard reset, keeps flash and EEPROM) |
-| `l` / `F5` | reload the firmware file from disk and reset |
-| `f` | open another firmware file |
-| `b` | toggle a breakpoint: `function`, `file:line`, `line` (in the current file) or `0xADDR`. Empty input clears all of them |
-| `v` | show/hide the source panel |
-| `a` | SOURCE panel: also show Arduino's internal code (core, libraries, avr-libc). Hidden by default |
-| `+` / `-` | simulation speed: x0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1 (default), 2, 4, 10, or max |
-| `TAB` | move keyboard focus between the PINS panel and the LOGIC ANALYZER (the focused panel's border lights up) |
-| `↑` `↓` | select a pin, in either panel. The selection is shared |
-| `ENTER` | (PINS) cycle the selected pin's external drive: float → HIGH → LOW |
-| `←` `→` | (PINS) analog pins: change the ADC voltage. Digital pins: drive LOW/HIGH |
-| `←` `→` | (LOGIC ANALYZER) move the time cursor; `ESC` hides it |
-| `[` / `]` | logic analyzer timebase (1 µs … 100 ms per column) |
-| `t` | trigger the logic analyzer on the selected pin's rising edge |
-| `i` | type into the serial port (ENTER sends the line + `\n`, ESC leaves) |
-| `c` | clear the serial console |
+| Space | run / pause |
+| `s` / `n` | tap: one instruction. Hold: run slowly (0.0001× by default, `--hold-speed`) until released; a breakpoint still stops it |
+| `r` | restart (hard reset; flash and EEPROM kept) |
+| `b` | toggle a breakpoint: `function`, `file:line`, `line` or `0xADDR`; empty clears all |
+| `+` / `-` | simulation speed, from 0.001× to 10× or max |
+| `l` / F5 | reload the firmware from disk; `f` opens another |
+| `v` / `a` | source panel on/off / also show Arduino's own code |
+| `i` / `c` | type to the serial port / clear the console |
+| `w` `e` `y` Delete | watch, edit, retype, remove a variable |
+| ↑ ↓ ← → Enter | PINS: select a pin, drive it LOW/HIGH or change an ADC voltage, cycle float/HIGH/LOW |
 | `q` | quit |
 
-### Virtual serial port
+The serial port is also a pseudo-terminal; its path, such as `/dev/ttys004`, is in the SERIAL title, so
+`screen /dev/ttys004 115200` works.
 
-The UART also shows up as a pseudo-terminal. Its path, such as `/dev/ttys004`, is in the SERIAL panel title. You can connect any tool to it:
+## Memory
 
-```bash
-screen /dev/ttys004 115200
-```
+The MEMORY panel shows a block map of the SRAM, coloured by `.data`, `.bss`, heap, stack, the stack's peak, or free.
+Under it are totals, stack and heap sizes, ROM use against the space a sketch may use (the bootloader is reserved),
+and EEPROM use. The regions come from the `.elf`; with only a `.hex`, the map shows the bytes written so far.
 
-## Logic analyzer
-
-The bottom panel shows all 20 digital pins (D0–D13, A0–A5), one row each. Each row's label gives the pin, its mode, and, measured over the visible window, the **frequency in Hz**, the **duty cycle** and the **average crest**: how long the pin stays high per pulse. TX and RX show only their mode.
-
-A box on the right details the highlighted pin (select it with ↑↓):
-
-- its level and whether it is an output, an input, or driven by the UART;
-- frequency and period, duty, crest (average, and its spread when pulses vary), low time;
-- edge counts in the window and the time since the last edge;
-- for a PWM pin, the timer and channel behind it, its mode and prescaler, OCR against TOP, and the frequency those settings should give, to compare with the measured one;
-- for TX/RX, the baud rate, the time of one bit and one byte, and the bytes sent and received.
-
-## Memory panel
-
-The **MEMORY** panel shows memory use live:
-
-- **RAM:** a block map of the SRAM, lowest address top left. Each cell covers a few bytes (the title shows how many) and is colored by what holds it: `.data`, `.bss`, the `malloc()` heap, the stack, the stack's peak so far (`▒`), or free (`·`). Under the map: total, used, and free (the gap between the heap and the stack), plus the current and peak stack size and the heap size.
-- **ROM:** the program's size against the 30,720 bytes a Nano sketch can use, with the 2 KB bootloader area at the end.
-- **EEPROM:** bytes in use and the number of writes.
-
-The RAM regions come from the `.elf` (its `.data`, `.bss` and `.noinit` sections and the `__heap_start` and `__brkval` symbols). With only a `.hex` or `.bin`, the map shows the bytes written so far and the stack.
-
-### Testing with more memory
-
-```bash
-./nanoemu --ram 8K sketch.ino.elf      # SRAM of 8 KB instead of 2 KB (multiple of 256, up to 65280)
-./nanoemu --flash 64K big.hex          # flash of 64 KB or 128 KB instead of 32 KB
-```
-
-Firmware built for the ATmega328P sets the stack pointer to the 328P's top of RAM (`0x08FF`) at startup. With `--ram`, nanoemu moves it to the new top, so the stack and `malloc()` really get the extra space. `.data` and `.bss` stay where the linker put them. The headless and `--serial` modes print the same figures on stderr when they stop.
-
-## Seeing the code that runs
-
-Load the `.elf` that arduino-cli or the Arduino IDE produces (it sits next to the `.hex`), or load a `.hex` that has its `.elf` beside it. nanoemu then reads the symbols and the DWARF line tables, and shows:
-
-- a **SOURCE** panel with the line of *your* code being executed, highlighted. While the CPU is inside Arduino's own code (the core, libraries, avr-libc), it stays on the last line of yours that ran, usually the call that led there, and the title says where execution actually is. Press `a` to follow Arduino's code too.
-- under it, the **current values of the global and static variables** used on that line, read live from RAM. Locals and class members aren't shown.
-- the **function** being executed in the CODE title (for example `MyThread::run()+0x22`), with function names on `call` targets and labels in the disassembly.
-
-If a source file has moved, pass `-S DIR` to tell nanoemu where to find it.
-
-## What is emulated
-
-- **CPU**: the full AVRe+ instruction set of the ATmega328P, with cycle counts, interrupts and their latency, the one-instruction delay after `SEI`/`RETI`, `SLEEP`, `BREAK` (it pauses the emulator) and `WDR`.
-- **Memory**: 32 KB flash, 2 KB SRAM, 1 KB EEPROM (with timed writes). EEPROM survives restart and reload.
-- **GPIO**: ports B, C and D, with pull-ups, `PINx` write-to-toggle, external drive from the UI, and the `PUD` bit.
-- **Timers**:
-  - Timer0 and Timer2 (8-bit) and Timer1 (16-bit, with the TEMP register).
-  - All modes: normal, CTC, fast PWM and phase-correct PWM.
-  - Output-compare pins (OC0A/B, OC1A/B, OC2A/B), so `analogWrite()` works on D3, D5, D6, D9, D10 and D11.
-- **USART0**: double-buffered TX with bit-accurate timing. The TX waveform appears on D1, so you can watch it on the scope. Also RX, the UDRE/RX/TX interrupts and U2X.
-- **ADC**: 10-bit, AVCC or 1.1 V reference, ADLAR, free-running mode, plus the bandgap and temperature channels. You set the input voltages from the UI.
-- **Interrupts**: INT0/INT1 (level and edge modes), PCINT0..2, watchdog (interrupt or reset), and EEPROM ready.
-- **SPI / TWI**: minimal models. SPI transfers complete instantly and read `0xFF`. TWI is a bus with no devices, so every address gets a NACK and `Wire` fails cleanly.
+On the ATmega328P, `--ram 8K` and `--flash 64K` (or `128K`) give it more memory for tests.
 
 ## Getting firmware
 
-nanoemu has **no compiler or toolchain dependency**. It only runs firmware that is already compiled. You compile with Arduino's own tools, which install and manage their own compiler:
+nanoemu does not need a compiler: build with the Arduino tools.
 
-- **Arduino IDE:** choose the board *Arduino Nano*, then *Sketch → Export Compiled Binary*. The `.hex` file appears in the sketch's `build/` folder. Load it with `./nanoemu path/to/sketch.ino.hex`.
-- **arduino-cli:** `arduino-cli compile --fqbn arduino:avr:nano --output-dir out sketch/`, then `./nanoemu out/sketch.ino.hex`.
+- **Arduino IDE:** choose the board, then *Sketch → Export Compiled Binary*; load the `.elf` or `.hex` from `build/`.
+- **arduino-cli:** `arduino-cli compile --fqbn arduino:avr:nano --output-dir out sketch/` (or
+  `arduino:avr:mega:cpu=atmega2560`), then `./nanoemu out/sketch.ino.elf`.
 
-Use the `.hex` or `.elf` *without* the bootloader. The `*.with_bootloader.hex` file also works, but it boots straight into the sketch.
+Load the `.elf` when you can: it gives the source view, the Locals, the memory map and the variable names. A `.hex`
+with its `.elf` beside it works too.
 
-## Examples
-
-| Folder | Contents |
+| Example | |
 |---|---|
-| `examples/asmtest` | A self-test in plain AVR assembly. A prebuilt `asmtest.hex` is included, so it runs right away. |
-| `examples/demo` | An Arduino sketch: blink, PWM fade on every PWM pin, ADC, an INT0 button counter, an EEPROM boot counter and serial echo. |
-| `examples/blink` | The classic blink plus serial output. |
+| `examples/demo` | Nano sketch: blink, PWM fade on every PWM pin, ADC, an INT0 button counter, an EEPROM boot counter, serial echo |
+| `examples/mega` | Mega sketch: Timer3..5 PWM, ADC8+, INT4 on D2 and INT0 on D21, a running light on port A, tables past 64 KB read with `ELPM`, struct locals |
+| `examples/attiny2313` | ATtiny2313 program in C: UART greeting and ticks, port patterns |
+| `examples/blink` | blink plus serial output |
+| `examples/asmtest` | a self-test in AVR assembly (prebuilt `.hex`) |
 
-Compile the two `.ino` sketches as described in [Getting firmware](#getting-firmware). `make examples` is a shortcut that does it with `arduino-cli`.
+`make examples` rebuilds the sketches with arduino-cli. On Apple Silicon, `tools/build-avr-toolchain.sh` builds a
+native avr-gcc (binutils 2.43, gcc 14.2, avr-libc 2.2.1) into `~/.local/avr`, which `make examples` then uses.
 
-### Native compiler on Apple Silicon (no Rosetta)
+## Code layout
 
-On macOS, the avr-gcc that Arduino ships is an x86_64 binary. If you don't want Rosetta, use [arduino-avr-arm64](https://github.com/solariun/arduino-avr-arm64) to build and install a native toolchain for arduino-cli and Arduino IDE 2. Or use the bundled script, which builds from the official GNU and avr-libc sources:
+| File | |
+|---|---|
+| `nanoemu.cpp` | `main`: options, picking the chip, the run modes |
+| `src/emu.h` | the chips (`McuConfig`: Nano, Mega, ATtiny2313), `class Nano` (CPU, I/O, timers, USART, ADC, EEPROM, interrupts), the ELF loader, symbols and line tables, the disassembler |
+| `src/dwarf.h` | DWARF variables: types, globals, function scopes, location expressions |
+| `src/scope.h` | sampling, FFT, triggers, measurements |
+| `src/watch.h` | watched variables |
+| `src/debugger.h` | the Graphicx interface and the real-time, headless and serial loops |
+| `tests/test_nanoemu.cpp` | the self-test |
+| `tools/logo.cpp` | generates `logos/` (`make logos`) |
 
-```bash
-tools/build-avr-toolchain.sh        # binutils 2.43 + gcc 14.2 + avr-libc 2.2.1 → ~/.local/avr
-```
+[spec.md](spec.md) describes the design and keeps the change log.
 
-The build takes about 20 minutes. When `~/.local/avr/bin/avr-gcc` exists, `make examples` uses it automatically. arduino-cli still provides the Arduino core and libraries. To use the native compiler for your own sketches:
+## Credits
 
-```bash
-arduino-cli compile --fqbn arduino:avr:nano \
-  --build-property compiler.path=$HOME/.local/avr/bin/ --output-dir out mysketch/
-```
-
-## Layout of the code
-
-`nanoemu.cpp` is split into sections:
-
-1. **Constants**: I/O register map and pin mapping.
-2. **`class Nano`**: the MCU. It contains:
-   - memory and the firmware loader (bin/hex/elf)
-   - GPIO and pin logging
-   - timers, USART, ADC, EEPROM and TWI
-   - I/O dispatch
-   - the instruction decoder/executor
-   - interrupts
-   - the clock.
-3. **Disassembler**: used by the CODE panel.
-4. **`class App`**: the ncurses UI (board, panels, scope, serial and PTY), the input handling, the real-time pacing loop and headless mode.
+- ATtiny2313 / 2313A support and `--freq`: **Alissa Fujimoto** (`feat/attiny2313`).
 
 ## License
 
