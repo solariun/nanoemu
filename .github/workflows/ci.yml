@@ -31,7 +31,7 @@ jobs:
         ./nanoemu -H 1.2 examples/mega/mega.elf > out.txt 2> stats.txt
         cat out.txt stats.txt
         grep -q "far table sum = 44" out.txt
-        grep -q "^46$" out.txt
+        grep -q "D46=.(490Hz,75%)" stats.txt
 
     - name: ATtiny2313 (picked from the .elf)
       run: |
