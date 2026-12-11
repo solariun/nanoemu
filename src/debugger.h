@@ -1,6 +1,6 @@
 // nanoemu - the debugger: the terminal user interface (built from Graphicx widgets only), the input, the
-// real-time pacing loop, and the headless and serial-only modes. Header-only, included after emu.h, scope.h
-// and watch.h by one translation unit per program.
+// real-time pacing loop, and the headless and serial-only modes. It drives any nanoemu::Machine (AVR or ARM
+// boards) through the library's API. Header-only, included by one translation unit per program.
 //
 // Screen (normal):
 //   menu bar + status line
@@ -14,10 +14,15 @@
 
 #include <graphicx/tui.h>
 
+#include "nanoemu/boards.h"
+#include "nanoemu/debug_info.h"
+#include "nanoemu/dwarf.h"
+#include "nanoemu/machine.h"
 #include "watch.h"
 
 #include <set>
 
+using namespace nanoemu;
 namespace ui = gfx::ui;
 using gfx::Rgb;
 
@@ -95,7 +100,9 @@ static const int NSPEEDS = sizeof SPEEDS / sizeof SPEEDS[0];
 
 class Debugger {
 public:
-    Nano m;
+    std::unique_ptr<Machine> m;
+    double user_freq = 0;              // --freq: the AVR boards' clock (0: the board's own)
+    Options mopts;                     // --ram / --flash (ATmega328P tests)
     DebugInfo dbg;
     Watches watches;
     scope::ValueLog adclog[16];
@@ -187,10 +194,12 @@ public:
     ui::StatusBar status;
     std::vector<int> glob_index; // globT row -> dbg.objs index
 
-    Debugger() : app(gfx::theme("cyan")), serialV("", ui::Border::None), serialIn("i: type to the serial port") {
+    explicit Debugger(Board b = BOARD_NANO, const Options &o = Options())
+        : m(create_machine(b, o)), mopts(o), app(gfx::theme("cyan")), serialV("", ui::Border::None), serialIn("i: type to the serial port") {
+        user_freq = o.f_cpu;
         build();
-        for (int i = 0; i < 16; i++) adclog[i].push(0, m.adcv[i] * 5.0 / 1023);
-        watches.attach(m);
+        for (int i = 0; i < MAX_ADC; i++) adclog[i].push(0, m->adc_volts(i));
+        watches.attach(*m);
     }
     Debugger(const Debugger &) = delete;
     Debugger &operator=(const Debugger &) = delete;
@@ -202,7 +211,7 @@ public:
 
     // ------------------------------------------------------------ firmware
     void reset_logs() {
-        for (int i = 0; i < 16; i++) { adclog[i].clear(); adclog[i].push(0, m.adcv[i] * 5.0 / 1023); }
+        for (int i = 0; i < MAX_ADC; i++) { adclog[i].clear(); adclog[i].push(0, m->adc_volts(i)); }
         watches.reset_logs();
         have_last_trig = false;
         hold = false;
@@ -212,11 +221,11 @@ public:
     bool load(const std::string &path) {
         std::string err;
         int size = 0;
-        if (!m.load(path, err, size)) { set_msg("load failed: " + err, ui::Tone::Bad); return false; }
+        if (!m->load(path, err, size)) { set_msg("load failed: " + err, ui::Tone::Bad); return false; }
         fw_path = path;
         fw_size = size;
-        m.reset(0x01, true);
-        m.paused = false;
+        m->reset(true);
+        m->paused = false;
         serialV.clear();
         std::string info_s = load_symbols(path);
         // watches by name follow the new symbols; ones that no longer resolve are dropped
@@ -226,25 +235,27 @@ public:
             std::string e;
             const Watch &o = watches.list[i];
             std::string spec = o.name + (o.type != W_AUTO ? ":" + std::string(WTYPE_NAME[o.type]) : "");
-            if (parse_watch(spec, dbg, w, e)) { w.scope = o.scope; keep.push_back(w); }
+            if (parse_watch(spec, dbg, *m, w, e)) { w.scope = o.scope; keep.push_back(w); }
         }
         watches.list = keep;
         reset_logs();
         relayout(); // the SOURCE panel shows when the firmware has line information
-        int built = elf_mcu(path);
-        if (built >= 0 && built != mcu->type)
-            set_msg(strf("%s was built for the %s: Board menu (or --mcu) to switch", base_name(path).c_str(), MCU_CONFIGS[built].display_name), ui::Tone::Warn);
-        else set_msg(strf("loaded %s (%d bytes) on the %s%s", path.c_str(), size, mcu->display_name, info_s.c_str()));
+        int built = elf_board(path);
+        if (built >= 0 && built != m->board.id)
+            set_msg(strf("%s was built for the %s: Board menu (or --mcu) to switch", base_name(path).c_str(), BOARDS[built].board_name), ui::Tone::Warn);
+        else set_msg(strf("loaded %s (%d bytes) on the %s%s", path.c_str(), size, m->board.chip_name, info_s.c_str()));
         return true;
     }
     // Switches the emulated chip (Board menu): a fresh machine, the firmware reloaded on it.
-    void switch_board(McuType t) {
-        if (t == mcu->type) return;
-        set_mcu(t);
-        m = Nano();
-        watches.attach(m);
+    void switch_board(Board b) {
+        if (b == m->board.id) return;
+        Options o = b == BOARD_NANO ? mopts : Options();        // --ram / --flash are for the ATmega328P
+        o.f_cpu = BOARDS[b].arch == ARCH_AVR ? user_freq : 0;   // --freq is for the AVR boards
+        m = create_machine(b, o);
+        watches.list.clear();
+        watches.attach(*m);
         sel = std::min(sel, pin_rows() - 1);
-        selc = ChanRef{CH_PIN, std::min(13, mcu->npins - 1)};
+        selc = ChanRef{CH_PIN, std::min(13, m->board.npins - 1)};
         pinsT.selected = sel;
         reset_logs();
         if (!fw_path.empty()) load(fw_path);
@@ -258,7 +269,7 @@ public:
     }
     // symbols/lines from the .elf itself, or from a sibling .elf of a .hex/.bin
     std::string load_symbols(const std::string &path) {
-        m.user_map = 0;
+        m->user_map = 0;
         user_global.clear();
         loc_prev.clear();
         loc_changed.clear();
@@ -273,90 +284,92 @@ public:
         std::string inf;
         if (!ep.empty()) {
             std::string err;
-            if (dbg.load(ep, err))
+            if (dbg.load(ep, err, m->board.flash_base, m->flash_size, m->ram_start, m->ram_end))
                 inf = strf(", %zu symbols, %zu lines%s", dbg.funcs.size() + dbg.objs.size(), dbg.rows.size(),
                            ep != path ? strf(" from %s", base_name(ep).c_str()).c_str() : "");
             else inf = ", no debug info: " + err;
         }
-        if (!dbg.user_word.empty()) m.user_map = &dbg.user_word[0];
+        if (!dbg.user_word.empty()) m->user_map = &dbg.user_word[0];
         dbg.search = src_dirs;
         dbg.search.push_back(dir_name(path));
         apply_breakpoints();
         return inf;
     }
     int cur_file() const {
-        int r = dbg.row_at(m.pc * 2);
+        int r = dbg.row_at(m->pc_addr());
         if (r < 0) r = last_row;
         return r >= 0 ? dbg.rows[r].file : -1;
     }
     std::string apply_breakpoints() {
-        std::fill(m.bpw.begin(), m.bpw.end(), 0);
+        m->clear_bps();
         std::string errs;
         for (size_t i = 0; i < bp_specs.size(); i++) {
             uint32_t a;
             std::string e;
-            if (dbg.resolve(bp_specs[i], cur_file(), a, e)) m.bpw[(a / 2) & PC_MASK] = 1;
+            if (dbg.resolve(bp_specs[i], cur_file(), a, e)) m->set_bp(a & ~1u, true);
             else errs += (errs.empty() ? "" : "; ") + e;
         }
         return errs;
     }
-    int bp_count() const { int n = 0; for (size_t i = 0; i < m.bpw.size(); i++) n += m.bpw[i]; return n; }
+    int bp_count() const { int n = 0; for (size_t i = 0; i < m->bp.size(); i++) n += m->bp[i]; return n; }
+    // code addresses as the CODE panel prints them: 4 hex digits on the AVR boards, 8 on the ARM boards
+    const char *addr_fmt() const { return m->board.arch == ARCH_ARM ? "0x%08X" : "0x%04X"; }
     void toggle_breakpoint(const std::string &spec) {
         uint32_t a;
         std::string e;
         if (!dbg.resolve(spec, cur_file(), a, e)) { set_msg("breakpoint: " + e, ui::Tone::Bad); return; }
-        uint16_t w = (a / 2) & PC_MASK;
-        if (m.bpw[w]) { // remove every spec that lands on this address
+        uint32_t w = a & ~1u;
+        if (m->has_bp(w)) { // remove every spec that lands on this address
             std::vector<std::string> keep;
             for (size_t i = 0; i < bp_specs.size(); i++) {
                 uint32_t b2;
                 std::string e2;
-                if (!(dbg.resolve(bp_specs[i], cur_file(), b2, e2) && ((b2 / 2) & PC_MASK) == w)) keep.push_back(bp_specs[i]);
+                if (!(dbg.resolve(bp_specs[i], cur_file(), b2, e2) && (b2 & ~1u) == w)) keep.push_back(bp_specs[i]);
             }
             bp_specs = keep;
-            m.bpw[w] = 0;
-            set_msg(strf("breakpoint removed at 0x%04X", w * 2));
+            m->set_bp(w, false);
+            set_msg("breakpoint removed at " + strf(addr_fmt(), w));
         } else {
             // store file:line specs with the file name so they survive a change of current file
             std::string sp = spec;
             if (spec.find_first_not_of("0123456789") == std::string::npos && cur_file() >= 0)
                 sp = base_name(dbg.files[cur_file()]) + ":" + spec;
             bp_specs.push_back(sp);
-            m.bpw[w] = 1;
-            std::string at = dbg.where(w * 2), ln = dbg.loc(dbg.row_at(w * 2));
-            set_msg(strf("breakpoint at 0x%04X %s %s", w * 2, at.c_str(), ln.c_str()));
+            m->set_bp(w, true);
+            std::string at = dbg.where(w), ln = dbg.loc(dbg.row_at(w));
+            set_msg("breakpoint at " + strf(addr_fmt(), w) + strf(" %s %s", at.c_str(), ln.c_str()));
         }
     }
     void restart() {
-        m.reset(0x01, true);
-        m.paused = false;
+        m->reset(true);
+        m->paused = false;
         reset_logs();
         set_msg("restarted (hard reset)");
     }
     void set_adc(int ch, int v) {
-        m.adcv[ch] = (uint16_t)std::max(0, std::min(1023, v));
-        adclog[ch].push(m.cycles, m.adcv[ch] * 5.0 / 1023);
+        m->adcv[ch] = (uint16_t)std::max(0, std::min(ADC_FULL, v));
+        adclog[ch].push(m->cycles, m->adc_volts(ch));
     }
 
     // --------------------------------------------------------------- serial
     void drain_tx() {
-        if (m.txout.empty()) return;
+        if (m->txout.empty()) return;
         led_tx = now;
-        if (headless) { fwrite(m.txout.data(), 1, m.txout.size(), stdout); fflush(stdout); }
-        if (ptm >= 0) { ssize_t w = write(ptm, m.txout.data(), m.txout.size()); (void)w; }
+        if (headless) { fwrite(m->txout.data(), 1, m->txout.size(), stdout); fflush(stdout); }
+        if (ptm >= 0) { ssize_t w = write(ptm, m->txout.data(), m->txout.size()); (void)w; }
         if (!headless) {
             std::string t;
-            for (size_t i = 0; i < m.txout.size(); i++) {
-                unsigned char c = m.txout[i];
+            for (size_t i = 0; i < m->txout.size(); i++) {
+                unsigned char c = m->txout[i];
                 if (c == '\r') continue;
                 t.push_back((c == '\n' || c == '\t' || (c >= 32 && c < 127)) ? (char)c : '.');
             }
             serialV.append(t);
         }
-        m.txout.clear();
+        m->txout.clear();
     }
     void send_serial(const std::string &s) {
-        for (size_t i = 0; i < s.size(); i++) m.rxq.push_back((uint8_t)s[i]);
+        for (size_t i = 0; i < s.size(); i++) m->rxq.push_back((uint8_t)s[i]);
         led_rx = now;
     }
     void pty_open() {
@@ -375,45 +388,48 @@ public:
         ssize_t n = read(ptm, b, sizeof b);
         if (n > 0) send_serial(std::string(b, n));
     }
-    double ram_baud() { return (m.ram[mcu->ucsrb] & 0x18) ? m.baud() : 0; }
+    // the console port (the board's Serial)
+    SerialInfo console() const { return m->serial_ports()[0]; }
+    double ram_baud() const { SerialInfo c = console(); return c.tx_on || c.rx_on ? c.baud : 0; }
 
     // ---------------------------------------------------------------- pins
     int pin_kind(int pin) const {
         if (pin < 0) return (pin == -3 || pin == -5 || pin == -6) ? K_PWR : K_DIM;
-        std::string md = m.pin_mode(pin);
+        std::string md = m->pin_mode(pin);
         if (md == "PWM") return K_PWM;
         if (md == "TX" || md == "RX") return K_SER;
-        if (md == "OUT") return m.level(pin) ? K_HI : K_LO;
-        return m.level(pin) ? K_INHI : K_IN;
+        if (md == "OUT") return m->level(pin) ? K_HI : K_LO;
+        return m->level(pin) ? K_INHI : K_IN;
     }
-    bool is_uart_pin(int i) const { return (i == 0 && (m.ram[mcu->ucsrb] & 0x10)) || (i == 1 && (m.ram[mcu->ucsrb] & 0x08)); }
+    bool is_uart_pin(int i) const { std::string md = m->pin_mode(i); return md == "TX" || md == "RX"; }
     // rows of the PINS table: every pin, then A6 and A7 (ADC-only inputs) on the Nano
-    int pin_rows() const { return mcu->type == MCU_ATMEGA328P ? mcu->npins + 2 : mcu->npins; }
+    int pin_rows() const { return m->board.id == BOARD_NANO ? m->board.npins + NANO_ADC_ONLY : m->board.npins; }
+    static const int NANO_ADC_ONLY = 2;   // A6, A7
     // the ADC channel of a PINS row / board pin (-1: none) and back
-    int adc_of_row(int row) const { return mcu->has_adc && row >= mcu->adc_pin0 && row < mcu->adc_pin0 + mcu->nadc ? row - mcu->adc_pin0 : -1; }
-    int row_of_adc(int ch) const { return mcu->adc_pin0 + ch; }
+    int adc_of_row(int row) const { return (m->board.nadc > 0) && row >= m->board.adc_pin0 && row < m->board.adc_pin0 + m->board.nadc ? row - m->board.adc_pin0 : -1; }
+    int row_of_adc(int ch) const { return m->board.adc_pin0 + ch; }
     void cycle_drive(int i) {
-        if (i >= mcu->npins) return;
-        m.ext[i] = m.ext[i] < 0 ? 1 : m.ext[i] == 1 ? 0 : -1;
-        m.pins_changed();
+        if (i >= m->board.npins) return;
+        m->ext[i] = m->ext[i] < 0 ? 1 : m->ext[i] == 1 ? 0 : -1;
+        m->pins_changed();
     }
     // ←/→ on a pin: analog pins change the ADC voltage, digital pins are driven LOW / HIGH
     void nudge_pin(int dir) {
         int ch = adc_of_row(sel);
-        if (ch >= 0) set_adc(ch, m.adcv[ch] + dir * 32);
-        else { m.ext[sel] = dir > 0 ? 1 : 0; m.pins_changed(); }
+        if (ch >= 0) set_adc(ch, m->adcv[ch] + dir * 32);
+        else { m->ext[sel] = dir > 0 ? 1 : 0; m->pins_changed(); }
     }
     void select_pin(int i) {
         sel = std::max(0, std::min(pin_rows() - 1, i));
         pinsT.selected = sel;
-        selc = sel < mcu->npins ? ChanRef{CH_PIN, sel} : ChanRef{CH_ADC, adc_of_row(sel)};
+        selc = sel < m->board.npins ? ChanRef{CH_PIN, sel} : ChanRef{CH_ADC, adc_of_row(sel)};
     }
 
     // ===================================================================== UI
     void build() {
         ui::Actions &A = app.actions();
-        A.add("run", "Run / pause", [this]() { m.paused = !m.paused; }).key(' ', "Space").group("Run")
-            .label([this]() { return std::string(m.paused ? "Run" : "Pause"); });
+        A.add("run", "Run / pause", [this]() { m->paused = !m->paused; }).key(' ', "Space").group("Run")
+            .label([this]() { return std::string(m->paused ? "Run" : "Pause"); });
         A.add("step", "Step (hold: run slowly)", [this]() { key_s(); }).key('s').key('n').group("Run");
         A.add("restart", "Restart (hard reset)", [this]() { restart(); }).key('r').key('R').group("Run");
         A.add("reload", "Reload firmware", [this]() {
@@ -468,12 +484,16 @@ public:
         A.add("wtype", "Change the selected variable's type", [this]() { cycle_type(); }).key('y').group("Variables");
         A.add("wdel", "Remove the selected watch", [this]() { remove_watch(); }).key(gfx::terminal::KeyDelete).group("Variables");
         // board
-        A.add("board_nano", "Arduino Nano (ATmega328P)", [this]() { switch_board(MCU_ATMEGA328P); }).group("Board")
-            .checked([]() { return mcu->type == MCU_ATMEGA328P; });
-        A.add("board_mega", "Arduino Mega 2560 (ATmega2560)", [this]() { switch_board(MCU_ATMEGA2560); }).group("Board")
-            .checked([]() { return mcu->type == MCU_ATMEGA2560; });
-        A.add("board_tiny", "ATtiny2313 / 2313A", [this]() { switch_board(MCU_ATTINY2313); }).group("Board")
-            .checked([]() { return mcu->type == MCU_ATTINY2313; });
+        A.add("board_nano", "Arduino Nano (ATmega328P)", [this]() { switch_board(BOARD_NANO); }).group("Board")
+            .checked([this]() { return m->board.id == BOARD_NANO; });
+        A.add("board_mega", "Arduino Mega 2560 (ATmega2560)", [this]() { switch_board(BOARD_MEGA); }).group("Board")
+            .checked([this]() { return m->board.id == BOARD_MEGA; });
+        A.add("board_tiny", "ATtiny2313 / 2313A", [this]() { switch_board(BOARD_TINY2313); }).group("Board")
+            .checked([this]() { return m->board.id == BOARD_TINY2313; });
+        A.add("board_zero", "Arduino Zero / Genuino Zero (ATSAMD21G18A)", [this]() { switch_board(BOARD_ZERO); }).group("Board")
+            .checked([this]() { return m->board.id == BOARD_ZERO; });
+        A.add("board_due", "Arduino Due (ATSAM3X8E)", [this]() { switch_board(BOARD_DUE); }).group("Board")
+            .checked([this]() { return m->board.id == BOARD_DUE; });
         A.add("help", "Keys", [this]() { app.message("nanoemu keys", app.actions().helpText(12)); }).key('?').key(gfx::terminal::KeyF1).group("Help");
 
         menu.bar = true;
@@ -523,7 +543,7 @@ public:
         globT.addColumn("SIZE", 4, gfx::Align::Right);
         globT.addColumn("VALUE", 0);
         pinsT.addColumn("PIN", 4);
-        pinsT.addColumn("PRT", 3);
+        pinsT.addColumn("PRT", 4);   // PB5 (AVR), PA17 / PC21 (ARM)
         pinsT.addColumn("MODE", 5);
         pinsT.addColumn("LV", 2);
         pinsT.addColumn("DRV", 3);
@@ -611,7 +631,7 @@ public:
     // Space runs / pauses everywhere but in a text field or a dialog; 's' keeps its hold timing.
     bool filter(const ui::Event &e) {
         if (e.type != gfx::terminal::EventType::Key || app.popupOpen() || app.focused() == &serialIn) return false;
-        if (e.isChar(' ')) { m.paused = !m.paused; return true; }
+        if (e.isChar(' ')) { m->paused = !m->paused; return true; }
         ui::Widget *f = app.focused();
         if (e.key == gfx::terminal::KeyLeft || e.key == gfx::terminal::KeyRight) {
             int dir = e.key == gfx::terminal::KeyRight ? 1 : -1;
@@ -680,7 +700,7 @@ public:
         if (trig_edge == scope::EDGE_OFF) trig_edge = scope::EDGE_RISE;
         single_armed = true;
         hold = false;
-        arm_cyc = m.cycles;
+        arm_cyc = m->cycles;
         set_msg("scope: armed, waiting for a trigger on " + chan_name(selc));
     }
     void move_cursor(int which, int dir) {
@@ -698,7 +718,7 @@ public:
         if (e.button == MouseButton::Right && e.action == MouseAction::Press) { cursors_on = true; cur_b = f; }
         else if (e.action == MouseAction::Drag || (e.button == MouseButton::Left && e.action == MouseAction::Press && cursors_on)) cur_a = f;
     }
-    uint64_t window_cycles() const { return (uint64_t)(10 * scope::TDIV[tdiv_i] * F_CPU); }
+    uint64_t window_cycles() const { return (uint64_t)(10 * scope::TDIV[tdiv_i] * m->f_cpu); }
 
     // ------------------------------------------------------------- watches
     void ask_watch(const std::string &initial) {
@@ -708,7 +728,7 @@ public:
     bool add_watch(const std::string &spec) {
         Watch w;
         std::string err;
-        if (!parse_watch(spec, dbg, w, err)) { set_msg("watch: " + err, ui::Tone::Bad); return false; }
+        if (!parse_watch(spec, dbg, *m, w, err)) { set_msg("watch: " + err, ui::Tone::Bad); return false; }
         w.scope = w.numeric();
         watches.add(w);
         watchT.selected = (int)watches.list.size() - 1;
@@ -727,7 +747,7 @@ public:
         app.ask("Set " + w->name, "new value:", "", [this, i](const std::string &s) {
             if (i >= (int)watches.list.size()) return;
             std::string err;
-            if (!write_watch(m, watches.list[i], s, err)) set_msg("set: " + err, ui::Tone::Bad);
+            if (!write_watch(*m, watches.list[i], s, err)) set_msg("set: " + err, ui::Tone::Bad);
         });
     }
     void cycle_type() {
@@ -742,7 +762,7 @@ public:
     void remove_watch() {
         int i = watchT.selected;
         if (i < 0 || i >= (int)watches.list.size()) return;
-        if (selc.kind == CH_VAR && selc.idx >= i) selc = sel < mcu->npins ? ChanRef{CH_PIN, sel} : ChanRef{CH_ADC, adc_of_row(sel)};
+        if (selc.kind == CH_VAR && selc.idx >= i) selc = sel < m->board.npins ? ChanRef{CH_PIN, sel} : ChanRef{CH_ADC, adc_of_row(sel)};
         watches.remove(i);
         watchT.selected = std::min(i, (int)watches.list.size() - 1);
     }
@@ -763,54 +783,49 @@ public:
     }
 
     void update_info() {
-        std::string st = m.paused ? "[warn][b]⏸ PAUSED[/b][/]" : s_hold ? strf("[good][b]▶ RUN s held x%g[/b][/]", run_speed())
+        std::string st = m->paused ? "[warn][b]⏸ PAUSED[/b][/]" : s_hold ? strf("[good][b]▶ RUN s held x%g[/b][/]", run_speed())
                                                                          : "[good][b]▶ RUNNING[/b][/]";
         info.text = strf(" [b]NANOEMU[/b] │ %s │ %s (%d bytes) │ %s │ speed %s │ %.0f%% realtime",
-                         mcu->display_name, ui::escapeRich(fw_path.empty() ? "(no firmware)" : base_name(fw_path)).c_str(), fw_size, st.c_str(),
-                         SPEEDS[speed_i] ? strf("x%g", SPEEDS[speed_i]).c_str() : "max", rate / F_CPU * 100);
+                         m->board.chip_name, ui::escapeRich(fw_path.empty() ? "(no firmware)" : base_name(fw_path)).c_str(), fw_size, st.c_str(),
+                         SPEEDS[speed_i] ? strf("x%g", SPEEDS[speed_i]).c_str() : "max", rate / m->f_cpu * 100);
     }
 
+    static std::string sym_name(void *ctx, uint32_t a) { return static_cast<Debugger *>(ctx)->dbg.where(a); }
     void update_cpu() {
-        std::string s = strf("[b]PC 0x%04X   SP 0x%04X[/b]\nSREG ", m.pc * 2, m.sp());
-        const char *fl = "ITHSVNZC";
-        for (int i = 0; i < 8; i++) {
-            bool on = m.ram[SREG_A] & (0x80 >> i);
-            s += on ? strf("[good][b]%c[/b][/] ", fl[i]) : strf("[dim]%c[/] ", fl[i]);
-        }
+        bool arm = m->board.arch == ARCH_ARM;
+        std::string s = strf(arm ? "[b]PC %08X  SP %08X[/b]\n" : "[b]PC 0x%04X   SP 0x%04X[/b]\n", m->pc_addr(), m->sp_addr());
+        s += m->cpu_flags_text();
         double sp = run_speed();
-        s += strf("\nCYC  %llu\nTIME %.6f s\nINST %llu\nRATE %.2f MHz %s\n", (unsigned long long)m.cycles, m.cycles / F_CPU,
-                  (unsigned long long)m.instrs, rate / 1e6, sp ? strf("(x%g)", sp).c_str() : "(max)");
-        std::string st = m.paused ? "[warn][b]PAUSED[/b][/]" : s_hold ? strf("[good][b]RUN s held x%g[/b][/]", run_speed())
-                                  : m.sleeping ? "[accent][b]SLEEP[/b][/]" : "[good][b]RUNNING[/b][/]";
+        s += strf("\nCYC  %llu\nTIME %.6f s\nINST %llu\nRATE %.2f MHz %s\n", (unsigned long long)m->cycles, m->cycles / m->f_cpu,
+                  (unsigned long long)m->instrs, rate / 1e6, sp ? strf("(x%g)", sp).c_str() : "(max)");
+        std::string st = m->paused ? "[warn][b]PAUSED[/b][/]" : s_hold ? strf("[good][b]RUN s held x%g[/b][/]", run_speed())
+                                  : m->is_sleeping() ? "[accent][b]SLEEP[/b][/]" : "[good][b]RUNNING[/b][/]";
         int nbp = bp_count();
         s += st + (nbp ? strf("  [bad]%d breakpoint%s[/]", nbp, nbp > 1 ? "s" : "") : "");
         cpuL.text = s;
-        std::string r;
-        for (int i = 0; i < 8; i++) {
-            for (int c = 0; c < 4; c++) r += strf("%s[dim]%02d[/] %02X", c ? " " : "", i + c * 8, m.ram[i + c * 8]);
-            r += "\n";
-        }
-        r += strf("[dim]X %04X  Y %04X  Z %04X[/]", m.reg16(26), m.reg16(28), m.reg16(30));
-        regsL.text = r;
+        regsL.text = m->regs_text();
         // disassembly from PC
-        std::string fn = dbg.where(m.pc * 2);
+        uint32_t pc = m->pc_addr(), lo = m->board.flash_base, hi = lo + m->flash_size;
+        std::string fn = dbg.where(pc);
         codeP.title = fn.empty() ? "CODE" : "CODE " + fn;
         int rows = std::max(1, codeL.bounds.height), iw = std::max(10, codeL.bounds.width);
         std::string c;
-        uint16_t a = m.pc;
+        uint32_t a = pc;
         for (int i = 0; i < rows; i++) {
-            const Symbol *sy = dbg.func_at(a * 2);
-            if (sy && sy->addr == a * 2u && i > 0) {
+            const Symbol *sy = dbg.func_at(a);
+            if (sy && sy->addr == a && i > 0) {
                 c += "[warn]" + ui::escapeRich(" <" + sy->name + ">:") + "[/]\n";
                 if (++i >= rows) break;
             }
             std::string dis;
-            int n = disasm(m, a, dis, &dbg);
-            std::string line = strf("%s%04X %s", m.bpw[a] ? "*" : " ", a * 2, dis.c_str());
-            if (a == m.pc) c += "[r][b]" + ui::escapeRich(pad(line, iw)) + "[/b][/r]\n";
-            else if (m.bpw[a]) c += "[bad]" + ui::escapeRich(line) + "[/]\n";
+            int n = m->disasm(a, dis, &Debugger::sym_name, this);
+            bool bpa = m->has_bp(a);
+            std::string line = strf(arm ? "%s%06X %s" : "%s%04X %s", bpa ? "*" : " ", a, dis.c_str());
+            if (a == pc) c += "[r][b]" + ui::escapeRich(pad(line, iw)) + "[/b][/r]\n";
+            else if (bpa) c += "[bad]" + ui::escapeRich(line) + "[/]\n";
             else c += ui::escapeRich(line) + "\n";
-            a = (a + n) & PC_MASK;
+            a += (uint32_t)n;
+            if (a >= hi) a = lo;
         }
         codeL.text = c;
     }
@@ -821,15 +836,20 @@ public:
 
     // The board picture, as markup with backgrounds (a RichLabel shows it).
     std::string board_title() const {
-        if (mcu->type == MCU_ATMEGA328P) return strf("ARDUINO NANO  ATmega328P @ %g MHz", F_CPU / 1e6);
-        if (mcu->type == MCU_ATMEGA2560) return strf("ARDUINO MEGA 2560  ATmega2560 @ %g MHz", F_CPU / 1e6);
-        return strf("%s  20-DIP @ %g MHz", mcu->display_name, F_CPU / 1e6);
+        switch (m->board.id) {
+        case BOARD_NANO: return strf("ARDUINO NANO  ATmega328P @ %g MHz", m->f_cpu / 1e6);
+        case BOARD_MEGA: return strf("ARDUINO MEGA 2560  ATmega2560 @ %g MHz", m->f_cpu / 1e6);
+        case BOARD_ZERO: return strf("ARDUINO ZERO  ATSAMD21G18A Cortex-M0+ @ %g MHz  3.3 V", m->f_cpu / 1e6);
+        case BOARD_DUE: return strf("ARDUINO DUE  ATSAM3X8E Cortex-M3 @ %g MHz  3.3 V", m->f_cpu / 1e6);
+        default: return strf("%s  20-DIP @ %g MHz", m->board.chip_name, m->f_cpu / 1e6);
+        }
     }
     // rows of the board picture
-    int board_rows() const { return mcu->type == MCU_ATMEGA2560 ? 15 : 12; }
+    int board_rows() const { return m->board.id == BOARD_MEGA || m->board.id == BOARD_DUE ? 15 : 12; }
     std::string board_markup(int W) const {
-        if (mcu->type == MCU_ATTINY2313) return dip_markup(W);
-        if (mcu->type == MCU_ATMEGA2560) return mega_markup(W);
+        if (m->board.id == BOARD_TINY2313) return dip_markup(W);
+        if (m->board.id == BOARD_MEGA || m->board.id == BOARD_DUE) return mega_markup(W);
+        if (m->board.id == BOARD_ZERO) return zero_markup(W);
         CellGrid g(W, 12);
         if (W < 30) return "";
         int sp = std::max(3, std::min(5, (W + 2 - 14) / 15));
@@ -841,11 +861,11 @@ public:
         g.put(cx, 4, "              ", C_PCBTXT, C_CHIP);
         g.put(cx, 5, "  ATMEGA328P  ", C_PCBTXT, C_CHIP, true);
         g.put(cx, 6, " o            ", C_PCBTXT, C_CHIP);
-        g.put(cx - 9, 4, strf("[%gMHz]", F_CPU / 1e6), C_PCBTXT, C_CHIP);
-        bool L = m.level(13), tx = now - led_tx < 0.06, rx = now - led_rx < 0.06;
+        g.put(cx - 9, 4, strf("[%gMHz]", m->f_cpu / 1e6), C_PCBTXT, C_CHIP);
+        bool L = m->level(13), tx = now - led_tx < 0.06, rx = now - led_rx < 0.06;
         g.put(bx + 3, 3, "  ", NOCOL, L ? C_LEDON : C_LEDOFF);
         g.put(bx + 6, 3, "L", C_PCBTXT, C_PCB);
-        g.put(bx + 9, 3, "  ", NOCOL, m.paused ? C_LEDOFF : C_LEDON);
+        g.put(bx + 9, 3, "  ", NOCOL, m->paused ? C_LEDOFF : C_LEDON);
         g.put(bx + 12, 3, "PWR", C_PCBTXT, C_PCB);
         g.put(bx + 3, 7, "  ", NOCOL, tx ? C_LEDON : C_LEDOFF);
         g.put(bx + 6, 7, "TX", C_PCBTXT, C_PCB);
@@ -881,12 +901,17 @@ public:
         int bx = std::max(0, (W - bw) / 2), px0 = bx + 1 + sp / 2;
         for (int r = 2; r <= 12; r++) g.fill(bx, r, bw, C_PCB);
         bool shortl = sp < 4;
+        // the Due's long names on the analog row, when they would touch: DAC0 -> DA0, CANRX -> CRX
+        static const char *const LONG_NAME[][2] = {{"DAC0", "DA0"}, {"DAC1", "DA1"}, {"CANRX", "CRX"}, {"CANTX", "CTX"}};
         auto row = [&](int first, int n, int step) {
             std::vector<HPin> v;
             for (int i = 0; i < n; i++) {
                 int pin = first + i * step;
-                const char *nm = mcu->pin_names[pin];
-                v.push_back(HPin{shortl && nm[0] == 'D' ? nm + 1 : nm, pin});
+                const char *nm = m->board.pin_names[pin];
+                if ((int)strlen(nm) >= sp)
+                    for (size_t k = 0; k < sizeof LONG_NAME / sizeof LONG_NAME[0]; k++)
+                        if (!strcmp(nm, LONG_NAME[k][0])) nm = LONG_NAME[k][1];
+                v.push_back(HPin{shortl && nm[0] == 'D' && isdigit((unsigned char)nm[1]) ? nm + 1 : nm, pin});
             }
             return v;
         };
@@ -898,10 +923,11 @@ public:
         header(g, px0 + 6 * sp, sp, &an[0], 16, 12, 11, 13, false);
         g.put(px0 + 2 * sp, 3, "PWM 2-13", C_PCBTXT, C_PCB);
         g.put(px0 + 14 * sp, 3, "COMM 14-21", C_PCBTXT, C_PCB);
+        if (m->board.id == BOARD_DUE) g.put(bx + 1, 10, "3.3V", C_PCBTXT, C_PCB);
         g.put(bx + 1, 12, "ANALOG IN", C_PCBTXT, C_PCB);
         // USB, LEDs and the chip on the left
         for (int r = 0; r < 3; r++) g.put(bx - 4 >= 0 ? bx - 4 : 0, 4 + r, r == 1 ? " USB  " : "      ", C_BLACK, C_USB);
-        bool L = m.level(13), tx = now - led_tx < 0.06, rx = now - led_rx < 0.06;
+        bool L = m->level(13), tx = now - led_tx < 0.06, rx = now - led_rx < 0.06;
         int lx = bx + 3;
         g.put(lx, 4, "  ", NOCOL, L ? C_LEDON : C_LEDOFF);
         g.put(lx + 3, 4, "L", C_PCBTXT, C_PCB);
@@ -911,8 +937,8 @@ public:
         g.put(lx + 14, 4, "RX", C_PCBTXT, C_PCB);
         int cx = std::max(bx + 1, ex - 17);
         g.put(cx, 6, "              ", C_PCBTXT, C_CHIP);
-        g.put(cx, 7, "  ATMEGA2560  ", C_PCBTXT, C_CHIP, true);
-        g.put(cx, 8, strf(" o   [%gMHz]", F_CPU / 1e6) + std::string(std::max(0, 2 - (int)strf("%g", F_CPU / 1e6).size()), ' ') + " ", C_PCBTXT, C_CHIP);
+        g.put(cx, 7, m->board.id == BOARD_DUE ? "  ATSAM3X8E   " : "  ATMEGA2560  ", C_PCBTXT, C_CHIP, true);
+        g.put(cx, 8, strf(" o   [%gMHz]", m->f_cpu / 1e6) + std::string(std::max(0, 2 - (int)strf("%g", m->f_cpu / 1e6).size()), ' ') + " ", C_PCBTXT, C_CHIP);
         legend(g, 14);
         return g.markup();
     }
@@ -926,11 +952,11 @@ public:
         int bx = (W + 2 - bw) / 2, px0 = bx + 3;
         for (int r = 0; r < 5; r++) g.fill(bx, 3 + r, bw, C_CHIP);
         g.put(bx, 5, "( )", C_PCBTXT, C_CHIP);
-        std::string label = mcu->display_name;
+        std::string label = m->board.chip_name;
         for (size_t i = 0; i < label.size(); i++) label[i] = (char)toupper((unsigned char)label[i]);
         int cx = bx + bw / 2 - (int)label.size() / 2;
         g.put(cx, 5, label, C_PCBTXT, C_CHIP, true);
-        g.put(cx - 4, 4, strf("[%gMHz]", F_CPU / 1e6), C_PCBTXT, C_CHIP);
+        g.put(cx - 4, 4, strf("[%gMHz]", m->f_cpu / 1e6), C_PCBTXT, C_CHIP);
         bool tx = now - led_tx < 0.06, rx = now - led_rx < 0.06;
         g.put(bx + 4, 6, "  ", NOCOL, tx ? C_LEDON : C_LEDOFF);
         g.put(bx + 7, 6, "TX", C_PCBTXT, C_CHIP);
@@ -945,26 +971,62 @@ public:
         legend(g);
         return g.markup();
     }
+    // Arduino Zero: the Uno R3 headers (SCL / SDA / AREF / D13..D0 on top; power and A0..A5 below), the
+    // ATSAMD21G18A, the L LED and the TX / RX LEDs (pins the firmware drives, active low), the two USB ports
+    static const int ZERO_LED_RX = 25, ZERO_LED_TX = 26;
+    std::string zero_markup(int W) const {
+        CellGrid g(W, 12);
+        if (W < 40) return "";
+        static const HPin TOP[18] = {{"SCL", 21}, {"SDA", 20}, {"REF", -4}, {"GND", -1}, {"D13", 13}, {"D12", 12}, {"D11", 11},
+                                     {"D10", 10}, {"D9", 9}, {"D8", 8}, {"D7", 7}, {"D6", 6}, {"D5", 5}, {"D4", 4}, {"D3", 3},
+                                     {"D2", 2}, {"TX", 1}, {"RX", 0}};
+        static const HPin BOT[13] = {{"IOR", -3}, {"RST", -2}, {"3V3", -3}, {"5V", -5}, {"GND", -1}, {"GND", -1}, {"VIN", -6},
+                                     {"A0", 14}, {"A1", 15}, {"A2", 16}, {"A3", 17}, {"A4", 18}, {"A5", 19}};
+        int sp = std::max(2, std::min(5, (W - 6) / 18));
+        int bw = 18 * sp + 2;
+        int bx = std::max(0, (W - bw) / 2), px0 = bx + 1 + sp / 2;
+        for (int r = 2; r <= 8; r++) g.fill(bx, r, bw, C_PCB);
+        g.put(std::max(0, bx - 4), 3, " PROG ", C_BLACK, C_USB);
+        g.put(std::max(0, bx - 4), 6, " NATV ", C_BLACK, C_USB);
+        int cx = bx + bw / 2 - 7;
+        g.put(cx, 4, "              ", C_PCBTXT, C_CHIP);
+        g.put(cx, 5, " ATSAMD21G18A ", C_PCBTXT, C_CHIP, true);
+        std::string mhz = strf(" o  [%gMHz]", m->f_cpu / 1e6);
+        g.put(cx, 6, mhz + std::string(std::max(0, 14 - (int)mhz.size()), ' '), C_PCBTXT, C_CHIP);
+        bool L = m->level(13), tx = !m->level(ZERO_LED_TX), rx = !m->level(ZERO_LED_RX);
+        int lx = bx + 3;
+        g.put(lx, 4, "  ", NOCOL, L ? C_LEDON : C_LEDOFF);
+        g.put(lx + 3, 4, "L", C_PCBTXT, C_PCB);
+        g.put(lx, 6, "  ", NOCOL, tx ? C_LEDON : C_LEDOFF);
+        g.put(lx + 3, 6, "TX", C_PCBTXT, C_PCB);
+        g.put(lx + 6, 6, "  ", NOCOL, rx ? C_LEDON : C_LEDOFF);
+        g.put(lx + 9, 6, "RX", C_PCBTXT, C_PCB);
+        g.put(bx + bw - 6, 4, "3.3V", C_PCBTXT, C_PCB);
+        header(g, px0, sp, TOP, 18, 1, 2, 0, true);
+        header(g, px0 + 5 * sp, sp, BOT, 13, 9, 8, 10, false);
+        legend(g);
+        return g.markup();
+    }
     void header(CellGrid &g, int x0, int sp, const HPin *h, int n, int lblrow, int pinrow, int valrow, bool top) const {
         for (int i = 0; i < n; i++) {
             int px = x0 + i * sp, pin = h[i].pin, k = pin_kind(pin);
-            const char *glyph = (pin >= 0 && m.level(pin)) ? "●" : (pin >= 0 ? "○" : "■");
+            const char *glyph = (pin >= 0 && m->level(pin)) ? "●" : (pin >= 0 ? "○" : "■");
             if (pin == -10 || pin == -11) glyph = "○";
             g.put(px, pinrow, glyph, KCOL[k], C_PCB, true);
             int len = (int)strlen(h[i].lbl);
             bool selp = pin == sel || (pin == -10 && sel == 20) || (pin == -11 && sel == 21);
             g.put(px - (len - 1) / 2, lblrow, h[i].lbl, selp ? C_BLACK : KCOL[k], selp ? KCOL[k] : NOCOL, selp);
             std::string v;
-            if (!top && mcu->has_adc && (adc_of_row(pin) >= 0 || pin <= -10)) {
+            if (!top && (m->board.nadc > 0) && (adc_of_row(pin) >= 0 || pin <= -10)) {
                 int ch = pin >= 0 ? adc_of_row(pin) : (pin == -10 ? 6 : 7);
-                double volts = m.adcv[ch] * 5.0 / 1023;
+                double volts = m->adc_volts(ch);
                 v = sp >= 5 ? strf("%.1fV", volts) : sp >= 4 ? strf("%.1f", volts) : "";
             } else if (pin == 0 || pin == 1) v = pin ? "TX" : "RX";
             else if (pin >= 0) { // duty over the last 100 ms, on a PWM pin or any pin that toggled in that time
-                uint64_t win = (uint64_t)(F_CPU / 10), t0 = m.cycles > win ? m.cycles - win : 0;
-                if (m.pwm_active(pin) || m.log_idx(pin, t0) != m.log_idx(pin, m.cycles)) {
+                uint64_t win = (uint64_t)(m->f_cpu / 10), t0 = m->cycles > win ? m->cycles - win : 0;
+                if (m->pwm_active(pin) || m->log_idx(pin, t0) != m->log_idx(pin, m->cycles)) {
                     double f, du;
-                    m.measure(pin, t0, m.cycles, f, du);
+                    m->measure(pin, t0, m->cycles, f, du);
                     v = strf("%d%%", (int)lround(du * 100));
                 }
             }
@@ -985,8 +1047,9 @@ public:
         return d == std::string::npos ? k : k.substr(0, d);
     }
     std::string var_value(const Symbol &s) const {
-        if (s.addr + s.size > (uint32_t)RAM_END || !s.size) return "?";
-        const uint8_t *p = &m.ram[s.addr];
+        if (s.addr < m->ram_start || s.addr + s.size > m->ram_end || !s.size) return "?";
+        uint8_t p[8];
+        for (uint32_t i = 0; i < s.size && i < 8; i++) p[i] = m->peek(s.addr + i);
         if (s.size <= 4 && s.size != 3) {
             uint32_t v = 0;
             for (uint32_t i = 0; i < s.size; i++) v |= (uint32_t)p[i] << (8 * i);
@@ -1017,20 +1080,20 @@ public:
     }
     void update_source() {
         if (!show_source || !dbg.has_lines()) return;
-        std::string fn = dbg.where(m.pc * 2);
-        int r = dbg.row_at(m.pc * 2);
+        std::string fn = dbg.where(m->pc_addr());
+        int r = dbg.row_at(m->pc_addr());
         bool here = r >= 0;
         std::string note;
         if (!show_internal && !dbg.is_user_row(r)) {
             here = false;
-            r = m.last_user_pc >= 0 ? dbg.row_at(m.last_user_pc * 2) : -1;
-            note = "  now in " + (fn.empty() ? strf("0x%04X", m.pc * 2) : fn) + " (a: show)";
+            r = m->last_user_pc >= 0 ? dbg.row_at((uint32_t)m->last_user_pc) : -1;
+            note = "  now in " + (fn.empty() ? strf(addr_fmt(), m->pc_addr()) : fn) + " (a: show)";
             fn.clear();
         } else if (here) last_row = r;
         else { r = last_row; note = " (last line with info)"; }
         if (r < 0) {
             srcP.title = "SOURCE";
-            srcL.text = "[dim]" + ui::escapeRich(show_internal ? strf("no line info at 0x%04X %s", m.pc * 2, fn.c_str())
+            srcL.text = "[dim]" + ui::escapeRich(show_internal ? "no line info at " + strf(addr_fmt(), m->pc_addr()) + " " + fn
                                                                  : "no user code has run yet" + note) + "[/]";
             return;
         }
@@ -1061,8 +1124,8 @@ public:
         watchT.rows.clear();
         for (size_t i = 0; i < watches.list.size(); i++) {
             Watch &w = watches.list[i];
-            std::string txt = w.text(m);
-            double v = w.numeric() ? w.value(m) : (double)std::hash<std::string>()(txt);
+            std::string txt = w.text(*m);
+            double v = w.numeric() ? w.value(*m) : (double)std::hash<std::string>()(txt);
             if (!(v == w.shown) && !(std::isnan(v) && std::isnan(w.shown))) { if (!std::isnan(w.shown)) w.changed_at = t; w.shown = v; }
             bool fresh = w.changed_at >= 0 && t - w.changed_at < 1.0;
             watchT.rows.push_back({(fresh ? "● " : "  ") + w.name, strf("%04X", w.addr), WTYPE_NAME[w.eff()], txt,
@@ -1078,8 +1141,8 @@ public:
             glob_index.clear();
             for (size_t k = 0; k < dbg.objs.size(); k++) {
                 const Symbol &s = dbg.objs[k];
-                if (s.addr < (uint32_t)SRAM_START || s.addr >= (uint32_t)RAM_END) continue;
-                globT.rows.push_back({s.name, strf("%04X", s.addr), strf("%u", s.size), var_value(s)});
+                if (s.addr < m->ram_start || s.addr >= m->ram_end) continue;
+                globT.rows.push_back({s.name, strf(m->board.arch == ARCH_ARM ? "%08X" : "%04X", s.addr), strf("%u", s.size), var_value(s)});
                 glob_index.push_back((int)k);
             }
             if (globT.rows.empty()) globT.rows.push_back({"(no symbols: load the .elf)", "", "", ""});
@@ -1113,18 +1176,20 @@ public:
     }
     dwarf::Machine dmachine() const {
         dwarf::Machine M;
-        M.ram = &m.ram[0];
-        M.ram_size = (uint32_t)m.ram.size();
-        M.sp = m.sp();
+        m->dwarf_state(M);
+        M.have_cfa = dbg.frames.cfa(M, M.cfa);    // the call frame address (.debug_frame), ARM frame bases need it
         return M;
     }
     // One variable (and, when expanded, its members / elements) under `parent`.
+    // known: per byte of `bytes`, 0 where the location gave nothing (empty: all known)
     void loc_node(ui::TreeNode &parent, const std::string &key, const std::string &name, int type, const std::vector<uint8_t> &bytes,
-                  bool ok, const std::string &why, const std::string &where, double now_t, int depth = 0) {
+                  bool ok, const std::string &why, const std::string &where, double now_t, int depth = 0,
+                  const std::vector<uint8_t> &known = std::vector<uint8_t>()) {
         dwarf::Info &V = dbg.vars;
         dwarf::Machine M = dmachine();
         uint32_t n = V.size_of(type);
-        std::string val = ok ? V.format(type, bytes.empty() ? 0 : &bytes[0], (uint32_t)bytes.size(), M) : "<" + why + ">";
+        const uint8_t *km = known.empty() ? 0 : &known[0];
+        std::string val = ok ? V.format(type, bytes.empty() ? 0 : &bytes[0], (uint32_t)bytes.size(), M, 0, km) : "<" + why + ">";
         std::map<std::string, std::string>::iterator pv = loc_prev.find(key);
         if (pv != loc_prev.end() && pv->second != val) loc_changed[key] = now_t;
         loc_prev[key] = val;
@@ -1140,14 +1205,16 @@ public:
         for (size_t i = 0; i < kids.size(); i++) {
             const dwarf::Info::Child &c = kids[i];
             uint32_t cs = V.size_of(c.type);
-            std::vector<uint8_t> sub;
+            std::vector<uint8_t> sub, subk;
             if (c.offset < bytes.size()) sub.assign(bytes.begin() + c.offset, bytes.begin() + std::min<size_t>(bytes.size(), c.offset + cs));
+            if (c.offset < known.size()) subk.assign(known.begin() + c.offset, known.begin() + std::min<size_t>(known.size(), c.offset + cs));
+            bool have = dwarf::Info::known_range(km, (uint32_t)bytes.size(), c.offset, std::max<uint32_t>(1, cs));
             if (c.member && c.member->bit_size) {
                 std::string v = V.member_value(*c.member, &bytes[0], (uint32_t)bytes.size(), M, 1);
                 node.add(c.name + " = " + v + "   " + V.type_name(c.type) + strf(" : %d", c.member->bit_size), 0, key + "/" + c.name);
                 continue;
             }
-            loc_node(node, key + "/" + c.name, c.name, c.type, sub, true, "", "", now_t, depth + 1);
+            loc_node(node, key + "/" + c.name, c.name, c.type, sub, have, "optimized out", "", now_t, depth + 1, subk);
         }
     }
     void update_locals() {
@@ -1163,14 +1230,14 @@ public:
         }
         if (user_global.size() != V.globals.size()) classify_globals();
         dwarf::Machine M = dmachine();
-        uint32_t pc = m.pc * 2;
+        uint32_t pc = m->pc_addr();
         std::vector<int> chain = V.scope_at(pc);
         int fn = V.function_of(chain);
         std::string fname;
         std::set<std::string> in_chain;  // functions (inlined ones too) whose statics are in scope
         if (chain.empty()) {
             std::string w = dbg.where(pc);
-            localsT.root.leaf(strf("(0x%04X %s: no variable information here)", pc, w.c_str())).setColor(gfx::hex(KCOL[K_DIM]));
+            localsT.root.leaf("(" + strf(addr_fmt(), pc) + strf(" %s: no variable information here)", w.c_str())).setColor(gfx::hex(KCOL[K_DIM]));
         } else {
             // one group per function or inlined function, innermost first; the lexical blocks inside
             // one merge into its group (their variables first: they are the innermost)
@@ -1192,14 +1259,14 @@ public:
                             const dwarf::Var &v = vs.vars[k];
                             if (v.param != (pass == 0) || v.artificial || v.name.empty() || v.name.compare(0, 2, "__") == 0) continue;
                             dwarf::Location L = V.locate(v, fn, pc, M);
-                            std::vector<uint8_t> b;
+                            std::vector<uint8_t> b, known;
                             uint32_t n = V.size_of(v.type);
-                            bool ok = dwarf::Info::read_bytes(L, n ? n : 1, M, b);
+                            bool ok = dwarf::Info::read_bytes(L, n ? n : 1, M, b, &known);
                             std::string where;
                             if (L.memory()) where = strf("%04X", L.pieces[0].addr);
                             else if (ok && L.pieces[0].kind == dwarf::Piece::REG) where = strf("r%u", L.pieces[0].addr);
                             loc_node(grp, strf("v:%d:%s", pending[pi], v.name.c_str()), v.name, v.type, b, ok,
-                                     L.error.empty() ? "unavailable" : L.error, where, now_t);
+                                     L.error.empty() ? "unavailable" : L.error, where, now_t, 0, known);
                         }
                 }
                 pending.clear();
@@ -1212,7 +1279,7 @@ public:
         ui::TreeNode *st = 0, *gl = 0, *core = 0;
         for (size_t i = 0; i < V.globals.size(); i++) {
             const dwarf::Global &g = V.globals[i];
-            if (g.addr < (uint32_t)SRAM_START || g.addr >= (uint32_t)RAM_END) continue;
+            if (g.addr < m->ram_start || g.addr >= m->ram_end) continue;
             ui::TreeNode *into;
             if (!g.owner.empty()) {
                 if (!in_chain.count(g.owner)) continue;
@@ -1228,9 +1295,10 @@ public:
             }
             uint32_t n = V.size_of(g.type);
             std::vector<uint8_t> b;
-            for (uint32_t k = 0; k < (n ? n : 1) && g.addr + k < m.ram.size(); k++) b.push_back(m.ram[g.addr + k]);
+            for (uint32_t k = 0; k < (n ? n : 1) && g.addr + k < m->ram_end; k++) b.push_back(m->peek(g.addr + k));
             std::string key = strf("g:%s:%s", g.owner.c_str(), g.name.c_str());
-            loc_node(*into, key, g.owner.empty() ? g.name : g.owner + "()::" + g.name, g.type, b, true, "", strf("%04X", g.addr), now_t);
+            loc_node(*into, key, g.owner.empty() ? g.name : g.owner + "()::" + g.name, g.type, b, true, "",
+                     strf(m->board.arch == ARCH_ARM ? "%08X" : "%04X", g.addr), now_t);
             loc_watch[key] = g.name;
         }
         if (core) core->label = strf("Arduino core / library globals (%d)", (int)std::count_if(V.globals.begin(), V.globals.end(), [](const dwarf::Global &g) { return g.owner.empty(); }));
@@ -1240,14 +1308,14 @@ public:
     void update_pins() {
         pinsT.rows.clear();
         for (int i = 0; i < pin_rows(); i++) {
-            if (i < mcu->npins) {
-                const char *drv = m.ext[i] < 0 ? "-" : m.ext[i] ? "H" : "L";
+            if (i < m->board.npins) {
+                const char *drv = m->ext[i] < 0 ? "-" : m->ext[i] ? "H" : "L";
                 int ach = adc_of_row(i);
-                std::string an = ach >= 0 ? strf("%4d %.2fV", m.adcv[ach], m.adcv[ach] * 5.0 / 1023) : "";
-                pinsT.rows.push_back({mcu->pin_names[i], strf("P%c%d", mcu->port_letters[pin_port(i)], pin_bit(i)), m.pin_mode(i), strf("%d", m.level(i)), drv, an});
+                std::string an = ach >= 0 ? strf("%4d %.2fV", m->adcv[ach], m->adc_volts(ach)) : "";
+                pinsT.rows.push_back({m->board.pin_names[i], m->pin_port_name(i), m->pin_mode(i), strf("%d", m->level(i)), drv, an});
             } else {
                 int ch = i - 14;
-                pinsT.rows.push_back({strf("A%d", ch), "-", "ADC", "-", "-", strf("%4d %.2fV", m.adcv[ch], m.adcv[ch] * 5.0 / 1023)});
+                pinsT.rows.push_back({strf("A%d", ch), "-", "ADC", "-", "-", strf("%4d %.2fV", m->adcv[ch], m->adc_volts(ch))});
             }
         }
         pinsT.selected = sel;
@@ -1264,10 +1332,13 @@ public:
     MemInfo mem_info() const {
         MemInfo r;
         memset(&r, 0, sizeof r);
-        r.sram = RAM_END - SRAM_START;
-        r.sp = m.sp();
-        r.stack = r.sp < (uint32_t)RAM_END ? (RAM_END - 1) - (int)r.sp : 0;
-        r.peak = (RAM_END - 1) - m.min_sp;
+        uint32_t lo = m->ram_start, hi = m->ram_end;
+        r.sram = (int)(hi - lo);
+        r.sp = m->sp_addr();
+        // the stack: from the top of SRAM down to SP (AVR: SP points at the next free byte, ARM: at the last pushed)
+        uint32_t top = m->board.arch == ARCH_ARM ? hi : hi - 1;
+        r.stack = r.sp < hi ? (int)(top - r.sp) : 0;
+        r.peak = m->min_sp_addr() < hi ? (int)(top - m->min_sp_addr()) : 0;
         std::map<std::string, DebugInfo::Region>::const_iterator d = dbg.ram_sec.find(".data"),
             b = dbg.ram_sec.find(".bss"), n = dbg.ram_sec.find(".noinit");
         r.symbols = d != dbg.ram_sec.end() || b != dbg.ram_sec.end();
@@ -1278,8 +1349,9 @@ public:
             if (n != dbg.ram_sec.end()) r.bss_hi = std::max(r.bss_hi, n->second.start + n->second.size); // .noinit counted with .bss
             std::map<std::string, uint32_t>::const_iterator hs = dbg.marks.find("__heap_start"), bv = dbg.marks.find("__brkval");
             r.heap_lo = hs != dbg.marks.end() ? hs->second : r.bss_hi;
-            uint32_t brk = (bv != dbg.marks.end() && bv->second + 1 < (uint32_t)RAM_END) ? (m.ram[bv->second] | m.ram[bv->second + 1] << 8) : 0;
-            r.heap_hi = brk > r.heap_lo && brk < (uint32_t)RAM_END ? brk : r.heap_lo; // __brkval is 0 until the first malloc()
+            uint32_t brk = 0;   // __brkval (avr-libc) is 0 until the first malloc(); ARM boards: no heap mark, heap shown empty
+            if (bv != dbg.marks.end() && bv->second + 1 < hi) brk = m->peek(bv->second) | m->peek(bv->second + 1) << 8;
+            r.heap_hi = brk > r.heap_lo && brk < hi ? brk : r.heap_lo;
             r.data = r.data_hi - r.data_lo;
             r.bss = r.bss_hi - r.bss_lo;
             r.heap = r.heap_hi - r.heap_lo;
@@ -1287,7 +1359,7 @@ public:
             r.avail = r.sp + 1 > r.heap_hi ? (int)(r.sp + 1 - r.heap_hi) : 0; // gap between the heap and the stack
         } else {
             int used = 0;
-            for (int a = SRAM_START; a < RAM_END; a++) used += (m.touched[a] || (uint32_t)a > r.sp);
+            for (uint32_t a = lo; a < hi; a++) used += (m->is_touched(a) || a > r.sp);
             r.used = used;
             r.avail = r.sram - used;
         }
@@ -1299,16 +1371,16 @@ public:
             if (a >= mi.data_lo && a < mi.data_hi) return M_DATA;
             if (a >= mi.bss_lo && a < mi.bss_hi) return M_BSS;
             if (a >= mi.heap_lo && a < mi.heap_hi) return M_HEAP;
-        } else if (m.touched[a]) return M_DATA;
-        return a > m.min_sp ? M_PEAK : M_FREE;
+        } else if (m->is_touched(a)) return M_DATA;
+        return a > m->min_sp_addr() ? M_PEAK : M_FREE;
     }
     static std::string kb(int bytes) { return bytes >= 1024 && bytes % 1024 == 0 ? strf("%dK", bytes / 1024) : strf("%d", bytes); }
     void update_memory() {
-        bool test = RAM_END != RAM_END_DEFAULT || FLASH_WORDS != mcu->flash_words;
+        bool test = m->ram_end != m->board.ram_end || m->flash_size != m->board.flash_size;
         const int cols = std::max(8, std::min(32, memL.bounds.width - 2));
         const int rows = 2;
-        int sram = RAM_END - SRAM_START, bpc = (sram + cols * rows - 1) / (cols * rows);
-        memP.title = test ? strf("MEMORY  test RAM %s ROM %s  %dB/cell", kb(sram).c_str(), kb(FLASH_WORDS * 2).c_str(), bpc)
+        int sram = (int)(m->ram_end - m->ram_start), bpc = (sram + cols * rows - 1) / (cols * rows);
+        memP.title = test ? strf("MEMORY  test RAM %s ROM %s  %dB/cell", kb(sram).c_str(), kb((int)m->flash_size).c_str(), bpc)
                           : strf("MEMORY  %dB/cell", bpc);
         MemInfo mi = mem_info();
         static const int kcol[6] = {K_DIM, K_LO, K_INHI, K_IN, K_PWM, K_LO};
@@ -1316,10 +1388,10 @@ public:
         for (int r = 0; r < rows; r++) {
             s += " ";
             for (int c = 0; c < cols; c++) {
-                uint32_t a0 = SRAM_START + (uint32_t)(r * cols + c) * bpc;
-                if (a0 >= (uint32_t)RAM_END) break;
+                uint32_t a0 = m->ram_start + (uint32_t)(r * cols + c) * bpc;
+                if (a0 >= m->ram_end) break;
                 int cls = M_FREE;
-                for (uint32_t a = a0; a < a0 + bpc && a < (uint32_t)RAM_END; a++) cls = std::max(cls, mem_class(a, mi));
+                for (uint32_t a = a0; a < a0 + bpc && a < m->ram_end; a++) cls = std::max(cls, mem_class(a, mi));
                 const char *g = cls == M_FREE ? "·" : cls == M_PEAK ? "▒" : "█";
                 s += "[" + hexcol(KCOL[kcol[cls]]) + "]" + g + "[/#]";
             }
@@ -1334,72 +1406,40 @@ public:
         }
         s += "\n[dim]" + (mi.symbols ? strf(" stack %d (peak %d)  heap %d", mi.stack, mi.peak, mi.heap)
                                     : strf(" stack %d (peak %d)  no .elf", mi.stack, mi.peak)) + "[/]\n";
-        int total = FLASH_WORDS * 2, maxsk = total - BOOT_BYTES;
-        s += strf("[b]ROM %d/%d B %d%%  boot %s[/b]\n ", fw_size, maxsk, (int)lround(100.0 * fw_size / maxsk), kb(BOOT_BYTES).c_str());
+        // the bootloader: at the top of flash on the AVR boards, at its start on the ARM boards (the Zero's 8 KB)
+        int total = (int)m->flash_size, bootb = (int)m->board.boot_bytes, maxsk = total - bootb;
+        bool boot_low = m->board.arch == ARCH_ARM;
+        int fw0 = boot_low ? bootb : 0;
+        s += strf("[b]ROM %d/%d B %d%%  boot %s[/b]\n ", fw_size, maxsk, (int)lround(100.0 * fw_size / maxsk), kb(bootb).c_str());
         for (int c = 0; c < cols; c++) {
             int a0 = (int)((int64_t)c * total / cols);
-            bool boot = a0 >= maxsk, used = a0 < fw_size;
+            bool boot = boot_low ? a0 < bootb : a0 >= maxsk, used = a0 >= fw0 && a0 < fw0 + fw_size;
             s += boot ? "[" + hexcol(KCOL[K_DIM]) + "]▓[/#]" : used ? "[" + hexcol(KCOL[K_HI]) + "]█[/#]" : "[dim]·[/]";
         }
-        int eu = 0;
-        for (int i = 0; i < mcu->ee_size; i++) eu += m.eeprom[i] != 0xFF;
-        s += strf("\n[dim] EEPROM %d/%d B used  writes %u[/]", eu, mcu->ee_size, m.ee_writes);
+        int eu = 0, esz = 0;
+        uint32_t ew = 0;
+        m->eeprom_use(eu, esz, ew);
+        if (esz) s += strf("\n[dim] EEPROM %d/%d B used  writes %u[/]", eu, esz, ew);
+        else s += "\n[dim] no EEPROM[/]";
         memL.text = s;
     }
 
     void update_periph() {
-        std::string s;
-        static const char *kn[4] = {"NORM", "CTC", "FPWM", "PCPWM"};
-        for (int i = 0; i < mcu->num_timers; i++) {
-            const Nano::Timer &t = m.tm[i];
-            int kind; uint16_t top; bool toc;
-            m.timer_mode(t, kind, top, toc);
-            int cs = m.ram[t.tccrb] & 7;
-            std::string pre = cs ? (t.div[cs] ? strf("/%d", t.div[cs]) : std::string("ext")) : std::string("off");
-            uint16_t cnt = t.wide ? m.r16(t.tcnt) : m.ram[t.tcnt];
-            uint16_t oa = t.wide ? m.r16(t.ocra) : m.ram[t.ocra], ob = t.wide ? m.r16(t.ocrb) : m.ram[t.ocrb];
-            std::string l = strf("%s %-5s %-5s C%-5u A%-5u B%u", t.name, kn[kind], pre.c_str(), cnt, oa, ob);
-            s += (cs ? ui::escapeRich(l) : "[dim]" + ui::escapeRich(l) + "[/]") + "\n";
-        }
-        uint8_t b = m.ram[mcu->ucsrb];
-        std::string u = strf("UART %s%s %.0f baud%s", b & 8 ? "TX " : "", b & 0x10 ? "RX " : "", m.baud(), m.ram[mcu->ucsra] & 2 ? " U2X" : "");
-        s += ((b & 0x18) ? u : "[dim]" + u + "[/]") + "\n";
-        if (mcu->has_adc) {
-            static const char *refs[4] = {"AREF", "AVCC", "?", "1V1"};
-            uint8_t ad = m.ram[ADCSRA];
-            std::string a = strf("ADC  %s mux %d ref %s%s", ad & 0x80 ? "on " : "off", m.ram[ADMUX] & 0xF, refs[m.ram[ADMUX] >> 6], ad & 0x40 ? " busy" : "");
-            s += ((ad & 0x80) ? a : "[dim]" + a + "[/]") + "\n";
-        } else {
-            uint8_t ac = m.ram[0x28]; // ACSR
-            std::string a = strf("ACMP %s out %d", (ac & 0x80) ? "off" : "on", (ac >> 5) & 1);
-            s += ((ac & 0x80) ? "[dim]" + a + "[/]" : a) + "\n";
-        }
-        uint8_t wd = m.ram[mcu->wdtcsr];
-        s += strf("EEPROM wr %u  WDT %s\n", m.ee_writes, wd & 0x48 ? strf("%s%s p%d", wd & 8 ? "R" : "", wd & 0x40 ? "I" : "", (wd & 7) | ((wd >> 2) & 8)).c_str() : "off");
-        if (mcu->type == MCU_ATMEGA328P)
-            s += strf("[dim]SPI %s  TWI %s  SLEEP %s[/]\n", m.ram[SPCR] & 0x40 ? "on" : "off", m.ram[TWCR] & 4 ? "on" : "off", m.ram[SMCR] & 1 ? "en" : "off");
-        else
-            s += strf("[dim]USI %s  SLEEP %s[/]\n", (m.ram[0x2D] & 0x30) ? "on" : "off", (m.ram[0x55] & 0x20) ? "en" : "off");
-        s += strf("IRQ  I=%d last %s\n", (m.ram[SREG_A] >> 7) & 1, m.last_irq ? mcu->irq_names[m.last_irq] : "-");
-        std::string ic;
-        for (int v = 1; v < mcu->num_irqs; v++)
-            if (m.irq_count[v]) ic += strf("%s:%llu ", mcu->irq_names[v], (unsigned long long)m.irq_count[v]);
-        if (!ic.empty()) s += "[dim]" + ui::escapeRich(ic) + "[/]";
-        perL.text = s;
+        perL.text = m->periph_text();
         perL.wrap = true;
     }
 
     // ============================================================ the scope
     std::string chan_name(const ChanRef &c) const {
-        if (c.kind == CH_PIN) return mcu->pin_names[c.idx];
+        if (c.kind == CH_PIN) return m->board.pin_names[c.idx];
         if (c.kind == CH_ADC) return strf("A%d~", c.idx);
         if (c.idx >= 0 && c.idx < (int)watches.list.size()) return var_key(watches.list[c.idx].name);
         return "?";
     }
     bool chan_analog(const ChanRef &c) const { return c.kind != CH_PIN; }
     bool chan_valid(const ChanRef &c) const {
-        if (c.kind == CH_PIN) return c.idx >= 0 && c.idx < mcu->npins;
-        if (c.kind == CH_ADC) return c.idx >= 0 && c.idx < mcu->nadc;
+        if (c.kind == CH_PIN) return c.idx >= 0 && c.idx < m->board.npins;
+        if (c.kind == CH_ADC) return c.idx >= 0 && c.idx < m->board.nadc;
         return c.idx >= 0 && c.idx < (int)watches.list.size() && watches.list[c.idx].numeric() && watches.list[c.idx].scope;
     }
     const scope::ValueLog *chan_log(const ChanRef &c) const {
@@ -1407,34 +1447,35 @@ public:
         if (c.kind == CH_VAR) return &watches.list[c.idx].log;
         return 0;
     }
-    // full-scale amplitude for the FFT's dB: digital 0..1 (0.5), ADC 0..5 V (2.5), variables by type
+    // full-scale amplitude for the FFT's dB: digital 0..1 (0.5), ADC 0..VDD (VDD / 2: 2.5 V on the AVR boards,
+    // 1.65 V on the 3.3 V boards), variables by type
     double chan_full(const ChanRef &c) const {
         if (c.kind == CH_PIN) return 0.5;
-        if (c.kind == CH_ADC) return 2.5;
+        if (c.kind == CH_ADC) return m->board.vdd / 2;
         return watches.list[c.idx].full_scale();
     }
     // the lanes: pins (all, or the active ones: outputs, PWM, UART and pins that changed), the ADC inputs (all, or
     // the one being converted), the watched variables shown on the scope; the selected channel always
     void build_channels() {
         chans.clear();
-        for (int i = 0; i < mcu->npins; i++) {
-            std::string md = m.pin_mode(i);
-            bool active = all_ch || m.pcount[i] > 1 || md == "OUT" || md == "PWM" || md == "TX" || md == "RX" || m.ext[i] >= 0;
+        for (int i = 0; i < m->board.npins; i++) {
+            std::string md = m->pin_mode(i);
+            bool active = all_ch || m->pcount[i] > 1 || md == "OUT" || md == "PWM" || md == "TX" || md == "RX" || m->ext[i] >= 0;
             if (active || (selc.kind == CH_PIN && selc.idx == i)) chans.push_back(ChanRef{CH_PIN, i});
         }
-        for (int a = 0; a < (mcu->has_adc ? mcu->nadc : 0); a++) {
-            bool active = all_ch || ((m.ram[ADCSRA] & 0x80) && m.adc_channel() == a);
+        for (int a = 0; a < ((m->board.nadc > 0) ? m->board.nadc : 0); a++) {
+            bool active = all_ch || m->adc_channel_now() == a;
             if (active || (selc.kind == CH_ADC && selc.idx == a)) chans.push_back(ChanRef{CH_ADC, a});
         }
         for (size_t w = 0; w < watches.list.size(); w++)
             if (watches.list[w].numeric() && watches.list[w].scope) chans.push_back(ChanRef{CH_VAR, (int)w});
-        if (!chan_valid(selc)) selc = ChanRef{CH_PIN, sel < mcu->npins ? sel : std::min(13, mcu->npins - 1)};
+        if (!chan_valid(selc)) selc = ChanRef{CH_PIN, sel < m->board.npins ? sel : std::min(13, m->board.npins - 1)};
     }
 
     // the window [t0, t1) shown: live, panned back, held, or placed by the trigger
     void place_window(uint64_t &t0, uint64_t &t1) {
         uint64_t win = window_cycles();
-        uint64_t live = m.cycles > pan ? m.cycles - pan : 0;
+        uint64_t live = m->cycles > pan ? m->cycles - pan : 0;
         trig_found = false;
         if (hold) {
             t1 = hold_t1;
@@ -1446,7 +1487,7 @@ public:
                 uint64_t from = trig_mode == TM_SINGLE && single_armed ? arm_cyc : (limit > 64 * win ? limit - 64 * win : 0);
                 uint64_t at = 0;
                 bool ok;
-                if (selc.kind == CH_PIN) ok = scope::pin_trigger(m, selc.idx, trig_edge, from, limit, at);
+                if (selc.kind == CH_PIN) ok = scope::pin_trigger(*m, selc.idx, trig_edge, from, limit, at);
                 else ok = scope::log_trigger(*chan_log(selc), trig_level(selc), trig_edge, from, limit, at);
                 if (ok) {
                     trig_found = true;
@@ -1465,10 +1506,10 @@ public:
     // the analog trigger level: the middle of what the channel did in the last few windows
     double trig_level(const ChanRef &c) {
         const scope::ValueLog *lg = chan_log(c);
-        uint64_t win = window_cycles(), t1 = m.cycles, t0 = t1 > 4 * win ? t1 - 4 * win : 0;
+        uint64_t win = window_cycles(), t1 = m->cycles, t0 = t1 > 4 * win ? t1 - 4 * win : 0;
         std::vector<float> x;
         scope::log_bins(*lg, t0, t1, 256, x);
-        scope::Stats s = scope::stats(x, (t1 - t0) / F_CPU);
+        scope::Stats s = scope::stats(x, (t1 - t0) / m->f_cpu);
         return s.known ? (s.min + s.max) / 2 : 0;
     }
 
@@ -1478,12 +1519,12 @@ public:
         place_window(t0, t1);
         win_t0 = t0;
         win_t1 = t1;
-        double secs = (t1 - t0) / F_CPU;
+        double secs = (t1 - t0) / m->f_cpu;
         int cols = lv.traceColumns() > 0 ? lv.traceColumns() : 100;
         // t = 0 is the trigger when there is one, else now
-        double ref = (double)m.cycles;
+        double ref = (double)m->cycles;
         if (trig_edge != scope::EDGE_OFF && (trig_found || have_last_trig)) ref = t0 + trig_pos * (double)(t1 - t0);
-        lv.setRange(((double)t0 - ref) / F_CPU, ((double)t1 - ref) / F_CPU);
+        lv.setRange(((double)t0 - ref) / m->f_cpu, ((double)t1 - ref) / m->f_cpu);
         lv.channels.clear();
         int seli = -1;
         for (size_t k = 0; k < chans.size(); k++) {
@@ -1493,11 +1534,11 @@ public:
             if (c.kind == CH_PIN) {
                 int i = c.idx;
                 ch.color = rgbof(KCOL[pin_kind(i) == K_LO ? K_HI : pin_kind(i)]);
-                scope::pin_levels(m, i, t0, t1, cols, ch.values, ch.changes);
-                std::string md = m.pin_mode(i);
+                scope::pin_levels(*m, i, t0, t1, cols, ch.values, ch.changes);
+                std::string md = m->pin_mode(i);
                 if (is_uart_pin(i)) ch.info = md;
                 else {
-                    Nano::Pulses r = m.pulses(i, t0, std::min(t1, m.cycles));
+                    Pulses r = m->pulses(i, t0, std::min(t1, m->cycles));
                     ch.info = strf("%-4s %7s %3d%%", md == "IN_PU" ? "PU" : md.c_str(), scope::fmt_hz(r.freq).c_str(), (int)lround(r.duty * 100));
                 }
             } else {
@@ -1505,16 +1546,16 @@ public:
                 std::vector<float> avg;
                 scope::log_bins(lg, t0, t1, cols * 2, avg, &ch.values);
                 for (int b = 0; b < cols * 2; b++) // no data in the future
-                    if (t0 + (uint64_t)((double)b * (t1 - t0) / (cols * 2)) > m.cycles) ch.values[b] = NAN;
+                    if (t0 + (uint64_t)((double)b * (t1 - t0) / (cols * 2)) > m->cycles) ch.values[b] = NAN;
                 if (c.kind == CH_ADC) {
                     ch.lo = 0;
-                    ch.hi = 5;
+                    ch.hi = m->board.vdd;
                     ch.color = rgbof(0x40d0ff);
-                    ch.info = strf("%.2fV", m.adcv[c.idx] * 5.0 / 1023);
+                    ch.info = strf("%.2fV", m->adc_volts(c.idx));
                 } else {
                     const Watch &w = watches.list[c.idx];
                     ch.color = rgbof(0xffb040);
-                    double v = w.value(m);
+                    double v = w.value(*m);
                     ch.info = w.eff() == W_F32 ? strf("%g", v) : strf("%.0f", v);
                 }
             }
@@ -1552,10 +1593,10 @@ public:
     // the selected channel: its signal over the window (NFFT bins), statistics, spectrum, a waterfall row
     void analyse(uint64_t t0, uint64_t t1) {
         if (!chan_valid(selc)) { an_x.clear(); an_db.clear(); an_peak = false; return; }
-        uint64_t e = std::min(t1, std::max(t0 + 1, m.cycles)); // only the part that has happened
-        if (selc.kind == CH_PIN) scope::pin_duty(m, selc.idx, t0, e, NFFT, an_x);
+        uint64_t e = std::min(t1, std::max(t0 + 1, m->cycles)); // only the part that has happened
+        if (selc.kind == CH_PIN) scope::pin_duty(*m, selc.idx, t0, e, NFFT, an_x);
         else scope::log_bins(*chan_log(selc), t0, e, NFFT, an_x);
-        double secs = (e - t0) / F_CPU;
+        double secs = (e - t0) / m->f_cpu;
         an_fs = NFFT / secs;
         an_stats = scope::stats(an_x, secs);
         scope::spectrum(an_x, chan_full(selc) > 0 ? chan_full(selc) : std::max(1e-9, (an_stats.max - an_stats.min) / 2), an_db);
@@ -1594,7 +1635,7 @@ public:
                          : trig_found ? "trig'd" : (hold ? "held" : trig_mode == TM_AUTO ? "auto (no trigger)" : "waiting");
         scopeP.title = strf("SCOPE  %s/div  window %s  %s%s%s   ↑↓ channel  ←→ cursors  [ ] time/div  t trigger  x expand",
                             fmt_time(scope::TDIV[tdiv_i]).c_str(), fmt_time(secs).c_str(), trig.c_str(), hold ? "  STOPPED" : "",
-                            pan ? ("  history -" + fmt_time(pan / F_CPU)).c_str() : "");
+                            pan ? ("  history -" + fmt_time(pan / m->f_cpu)).c_str() : "");
         // measurements
         meas.clear();
         meas.setKeyWidth(7);
@@ -1628,20 +1669,20 @@ public:
     // the selected channel's value at a fraction of the window
     std::string value_at(double f) const {
         uint64_t t = win_t0 + (uint64_t)(f * (win_t1 - win_t0));
-        if (t > m.cycles) return "-";
-        if (selc.kind == CH_PIN) return strf("%d", m.level_at(selc.idx, t));
+        if (t > m->cycles) return "-";
+        if (selc.kind == CH_PIN) return strf("%d", m->level_at(selc.idx, t));
         double v = chan_log(selc)->at(t);
         return std::isnan(v) ? "-" : strf("%.4g", v);
     }
     void analog_measures() {
         const scope::Stats &s = an_stats;
         if (selc.kind == CH_ADC) {
-            meas.heading(strf("A%d  ADC%d  0..5 V", selc.idx, selc.idx));
-            meas.add("now", strf("%.3f V  (%d)", m.adcv[selc.idx] * 5.0 / 1023, m.adcv[selc.idx]), ui::Tone::Good);
+            meas.heading(strf("A%d  ADC%d  0..%g V", selc.idx, selc.idx, m->board.vdd));
+            meas.add("now", strf("%.3f V  (%d)", m->adc_volts(selc.idx), m->adcv[selc.idx]), ui::Tone::Good);
         } else {
             const Watch &w = watches.list[selc.idx];
             meas.heading(w.name + "  " + WTYPE_NAME[w.eff()] + strf("  @%04X", w.addr));
-            meas.add("now", w.text(m), ui::Tone::Good);
+            meas.add("now", w.text(*m), ui::Tone::Good);
             meas.add("writes", strf("%llu logged", (unsigned long long)w.log.count));
         }
         if (!s.known) { meas.add("window", "no data"); return; }
@@ -1652,19 +1693,20 @@ public:
     }
     // the old pin detail box: level, frequency, duty, crest, edges; UART figures; the timer behind a PWM pin
     void pin_measures(int i) {
-        int p = pin_port(i), b = pin_bit(i);
-        meas.heading(strf("%s  P%c%d  %s", mcu->pin_names[i], mcu->port_letters[p], b, m.pin_mode(i).c_str()));
-        uint64_t t0 = win_t0, tend = std::min(win_t1, m.cycles);
-        Nano::Pulses r = m.pulses(i, t0, tend);
-        double win = (tend > t0 ? tend - t0 : 0) / F_CPU;
-        meas.add("level", strf("%d  %s", m.level(i), is_uart_pin(i) ? (i ? "UART TX" : "UART RX")
-                                         : m.ram[A_DDR(p)] & (1 << b) ? "output" : m.ext[i] >= 0 ? "input, driven" : "input"), ui::Tone::Good);
-        if (is_uart_pin(i)) {
-            int bc = m.uart_bitcyc();
-            meas.add("baud", strf("%.0f  8N1%s", m.baud(), m.ram[mcu->ucsra] & 2 ? " U2X" : ""));
-            meas.add("bit", fmt_time(bc / F_CPU) + strf("  byte %s", fmt_time(10 * bc / F_CPU).c_str()));
-            meas.add("bytes", strf("TX %llu  RX %llu", (unsigned long long)m.us.txn, (unsigned long long)m.us.rxn));
-        } else {
+        std::string md = m->pin_mode(i);
+        meas.heading(strf("%s  %s  %s", m->board.pin_names[i], m->pin_port_name(i).c_str(), md.c_str()));
+        uint64_t t0 = win_t0, tend = std::min(win_t1, m->cycles);
+        Pulses r = m->pulses(i, t0, tend);
+        double win = (tend > t0 ? tend - t0 : 0) / m->f_cpu;
+        bool uart = is_uart_pin(i);
+        meas.add("level", strf("%d  %s", m->level(i), uart ? (md == "TX" ? "UART TX" : "UART RX")
+                                         : m->is_output(i) ? "output" : m->ext[i] >= 0 ? "input, driven" : "input"), ui::Tone::Good);
+        // the chip's own rows: the port and UART figures first, the hardware behind the pin (a timer) last
+        std::vector<PinRow> rows;
+        m->pin_detail(i, rows);
+        for (size_t k = 0; k < rows.size(); k++)
+            if (!rows[k].hw) meas.add(rows[k].key, rows[k].value);
+        if (!uart) {
             meas.add("freq", r.freq > 0 ? strf("%.2f Hz  T %s", r.freq, fmt_time(r.period).c_str()) : std::string("- (under 2 periods)"));
             meas.add("duty", strf("%.1f %%", r.duty * 100));
             double dev = std::max(r.hi_max - r.hi_avg, r.hi_avg - r.hi_min);
@@ -1672,24 +1714,9 @@ public:
             meas.add("low", r.lows ? fmt_time(r.lo_avg) + " avg" : "-");
         }
         meas.add("edges", strf("%d↑ %d↓  last %s", r.rises, r.falls,
-                               r.last_edge ? (fmt_time((m.cycles - r.last_edge) / F_CPU) + " ago").c_str() : ("none in " + fmt_time(win)).c_str()));
-        for (int t = 0; t < mcu->num_timers; t++)
-            for (int ch = 0; ch < 2; ch++) {
-                const Nano::Timer &tm = m.tm[t];
-                if ((ch ? tm.pb : tm.pa) != p || (ch ? tm.bb : tm.ba) != b || !m.oc_connected(tm, ch)) continue;
-                int kind; uint16_t top; bool toc;
-                m.timer_mode(tm, kind, top, toc);
-                static const char *kn[4] = {"NORM", "CTC", "FPWM", "PCPWM"};
-                int cs = m.ram[tm.tccrb] & 7, dv = cs ? tm.div[cs] : 0;
-                uint16_t ocr = tm.wide ? m.r16(ch ? tm.ocrb : tm.ocra) : m.ram[ch ? tm.ocrb : tm.ocra];
-                meas.add("timer", strf("%s OC%c %s /%d", tm.name, ch ? 'B' : 'A', kn[kind], dv), ui::Tone::Warn);
-                meas.add("ocr", strf("%u of TOP %u", ocr, top), ui::Tone::Warn);
-                if (dv) {
-                    double ef = kind == Nano::K_PC ? F_CPU / (2.0 * dv * top) : kind == Nano::K_CTC ? F_CPU / (2.0 * dv * (top + 1))
-                                                                                              : F_CPU / ((double)dv * (top + 1));
-                    meas.add("expect", strf("%.2f Hz", ef), ui::Tone::Warn);
-                }
-            }
+                               r.last_edge ? (fmt_time((m->cycles - r.last_edge) / m->f_cpu) + " ago").c_str() : ("none in " + fmt_time(win)).c_str()));
+        for (size_t k = 0; k < rows.size(); k++)
+            if (rows[k].hw) meas.add(rows[k].key, rows[k].value, ui::Tone::Warn);
     }
 
     void update_status() {
@@ -1700,7 +1727,9 @@ public:
         std::string s;
         for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++) s += strf(" %s %s ", keys[i][0], keys[i][1]);
         status.addRight(s);
-        serialP.title = strf("SERIAL  %.0f baud  TX %llu  RX %llu%s", ram_baud(), (unsigned long long)m.us.txn, (unsigned long long)m.us.rxn,
+        SerialInfo con = console();
+        serialP.title = strf("%s  %.0f baud  TX %llu  RX %llu%s", con.name == "Serial" ? "SERIAL" : con.name.c_str(), ram_baud(),
+                             (unsigned long long)con.txn, (unsigned long long)con.rxn,
                              ptyname.empty() ? "" : ("  pty " + ptyname).c_str());
     }
 
@@ -1713,32 +1742,32 @@ public:
         if (s_block) return;                                          // stopped at a breakpoint: wait for the release
         if (s_hold || (s_gap1 < HOLD_GAP && s_gap2 < HOLD_GAP)) {     // auto-repeat: the key is held down
             s_hold = true;
-            m.paused = false;
+            m->paused = false;
             return;
         }
-        m.paused = true;                                              // a tap: one instruction
-        m.step();
+        m->paused = true;                                              // a tap: one instruction
+        m->step();
     }
 
     // --------------------------------------------------------------- loops
     // One slice of real time: run the emulator for dt (at the current speed) for at most ~30 ms.
     void emulate(double dt) {
-        if (m.paused) return;
+        if (m->paused) return;
         double sp = run_speed();
-        uint64_t target = sp > 0 ? m.cycles + (uint64_t)(dt * F_CPU * sp) : UINT64_MAX;
+        uint64_t target = sp > 0 ? m->cycles + (uint64_t)(dt * m->f_cpu * sp) : UINT64_MAX;
         double deadline = mono() + 0.03;
-        while (m.cycles < target && !m.paused && mono() < deadline)
-            m.run_until(std::min(target, m.cycles + 50000));
+        while (m->cycles < target && !m->paused && mono() < deadline)
+            m->run_until(std::min(target, m->cycles + 50000));
     }
     void housekeeping() {
-        if (s_hold && m.paused) { s_hold = false; s_block = true; } // a breakpoint stopped the held run
-        if (!m.event.empty()) { set_msg(m.event, ui::Tone::Warn); m.event.clear(); }
+        if (s_hold && m->paused) { s_hold = false; s_block = true; } // a breakpoint stopped the held run
+        if (!m->event.empty()) { set_msg(m->event, ui::Tone::Warn); m->event.clear(); }
         drain_tx();
         pty_poll();
         if (now - rate_t >= 0.5) {
-            rate = m.cycles >= rate_c ? (m.cycles - rate_c) / (now - rate_t) : 0;
+            rate = m->cycles >= rate_c ? (m->cycles - rate_c) / (now - rate_t) : 0;
             rate_t = now;
-            rate_c = m.cycles;
+            rate_c = m->cycles;
         }
     }
     int run_tui() {
@@ -1747,7 +1776,7 @@ public:
         pty_open();
         double last = mono(), lastdraw = 0;
         rate_t = last;
-        rate_c = m.cycles;
+        rate_c = m->cycles;
         std::string out;
         while (!quit && !app.quitting() && !gfx::terminal::Session::interrupted()) {
             now = mono();
@@ -1769,7 +1798,7 @@ public:
             }
             // after reading every queued key, so repeats waiting in the buffer don't look like a release
             if ((s_hold || s_block) && mono() - s_last > release_gap()) { // 's' released
-                if (s_hold) m.paused = true;
+                if (s_hold) m->paused = true;
                 s_hold = s_block = false;
             }
         }
@@ -1780,9 +1809,9 @@ public:
     int run_headless(double secs, const std::string &inject) {
         headless = true;
         if (!inject.empty()) send_serial(inject);
-        uint64_t end = (uint64_t)(secs * F_CPU);
+        uint64_t end = (uint64_t)(secs * m->f_cpu);
         double t0 = mono();
-        while (m.cycles < end && !m.paused) { m.run_until(std::min(end, m.cycles + 100000)); now = mono(); drain_tx(); }
+        while (m->cycles < end && !m->paused) { m->run_until(std::min(end, m->cycles + 100000)); now = mono(); drain_tx(); }
         drain_tx();
         print_stats(mono() - t0);
         return 0;
@@ -1790,18 +1819,18 @@ public:
 
     void print_stats(double el) {
         fprintf(stderr, "\n--- nanoemu: %.3f s simulated in %.3f s (%.1fx realtime), %llu instructions\n",
-                m.cycles / F_CPU, el, el > 0 ? m.cycles / F_CPU / el : 0.0, (unsigned long long)m.instrs);
-        if (!m.event.empty()) fprintf(stderr, "--- %s\n", m.event.c_str());
+                m->cycles / m->f_cpu, el, el > 0 ? m->cycles / m->f_cpu / el : 0.0, (unsigned long long)m->instrs);
+        if (!m->event.empty()) fprintf(stderr, "--- %s\n", m->event.c_str());
         MemInfo mi = mem_info();
         fprintf(stderr, "--- memory: RAM %d B, used %d, free %d, stack %d (peak %d)%s; ROM %d of %d B\n", mi.sram, mi.used,
                 mi.avail, mi.stack, mi.peak, mi.symbols ? strf(", data %d, bss %d, heap %d", mi.data, mi.bss, mi.heap).c_str() : "",
-                fw_size, FLASH_WORDS * 2 - BOOT_BYTES);
+                fw_size, (int)(m->flash_size - m->board.boot_bytes));
         fprintf(stderr, "--- pins:");
-        for (int i = 0; i < mcu->npins; i++) {
+        for (int i = 0; i < m->board.npins; i++) {
             double f = 0, d = 0;
-            uint64_t win = (uint64_t)(F_CPU / 10);
-            m.measure(i, m.cycles > win ? m.cycles - win : 0, m.cycles, f, d);
-            fprintf(stderr, " %s=%d%s", mcu->pin_names[i], m.level(i), f > 0 ? strf("(%.0fHz,%d%%)", f, (int)lround(d * 100)).c_str() : "");
+            uint64_t win = (uint64_t)(m->f_cpu / 10);
+            m->measure(i, m->cycles > win ? m->cycles - win : 0, m->cycles, f, d);
+            fprintf(stderr, " %s=%d%s", m->board.pin_names[i], m->level(i), f > 0 ? strf("(%.0fHz,%d%%)", f, (int)lround(d * 100)).c_str() : "");
         }
         fprintf(stderr, "\n");
     }
@@ -1816,15 +1845,15 @@ public:
         signal(SIGINT, on_sigint);
         signal(SIGTERM, on_sigint);
         if (!inject.empty()) send_serial(inject);
-        uint64_t end = secs > 0 ? (uint64_t)(secs * F_CPU) : UINT64_MAX;
+        uint64_t end = secs > 0 ? (uint64_t)(secs * m->f_cpu) : UINT64_MAX;
         bool in_open = true;
         double t0 = mono(), last = t0;
-        while (!stop_req() && m.cycles < end && !m.paused) {
+        while (!stop_req() && m->cycles < end && !m->paused) {
             now = mono();
             double dt = std::min(now - last, 0.1);
             last = now;
-            uint64_t target = speed > 0 ? m.cycles + (uint64_t)(dt * F_CPU * speed) : m.cycles + 400000;
-            m.run_until(std::min(end, target));
+            uint64_t target = speed > 0 ? m->cycles + (uint64_t)(dt * m->f_cpu * speed) : m->cycles + 400000;
+            m->run_until(std::min(end, target));
             drain_tx();
             if (in_open) { // stdin -> RX
                 pollfd pfd = {0, POLLIN, 0};

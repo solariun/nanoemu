@@ -39,6 +39,30 @@ jobs:
         cat out.txt stats.txt
         grep -q "Hello from ATtiny2313!" out.txt
 
+    - name: Arduino Zero (ARM Cortex-M0+, picked from the .elf; the .bin from the .elf beside it)
+      run: |
+        for f in examples/zero/zero.elf examples/zero/zero.bin; do
+          ./nanoemu -H 0.35 -i "ab" $f > out.txt 2> stats.txt
+          cat out.txt stats.txt
+          grep -q "echo:b" out.txt
+          grep -q "t=100 a0=512 v=1.65 high presses=0" out.txt
+          grep -q "D9=.(732Hz,25%)" stats.txt
+        done
+
+    - name: Arduino Due (ARM Cortex-M3)
+      run: |
+        ./nanoemu -H 0.35 -i "ab" examples/due/due.elf > out.txt 2> stats.txt
+        cat out.txt stats.txt
+        grep -q "echo:b" out.txt
+        grep -q "t=100 a0=512 v=1.65 high presses=0" out.txt
+        grep -q "D9=.(1004Hz,25%)" stats.txt
+
+    - name: Library on its own (no Graphicx)
+      run: |
+        make lib
+        c++ -std=c++11 -Wall -Wextra -Werror -Iinclude examples/api/two_boards.cpp build/lib/libnanoemu.a -o two_boards
+        ./two_boards examples/blink/blink.elf examples/zero/zero.elf examples/due/due.elf
+
     - name: Assembly self-test (CPU, UART, timers, ADC, interrupts)
       run: |
         ./nanoemu -H 1.2 -i "hi" examples/asmtest/asmtest.hex > out.txt 2> stats.txt

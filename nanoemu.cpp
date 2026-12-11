@@ -1,22 +1,23 @@
-// nanoemu - Arduino Nano (ATmega328P), Arduino Mega (ATmega2560) and ATtiny2313 emulator with a terminal debugger.
+// nanoemu - Arduino Nano (ATmega328P), Arduino Mega (ATmega2560), ATtiny2313, Arduino Zero (ATSAMD21G18A) and
+// Arduino Due (ATSAM3X8E) emulator with a terminal debugger.
 // ATtiny2313 support and --freq: contributed by Alissa Fujimoto (feat/attiny2313).
 //
 // C++11, no third-party libraries; the user interface is built with Graphicx (external/Graphicx).
 //   make            (see the Makefile; GRAPHICX=path to use another Graphicx checkout)
 //
 // Loads .bin (raw flash image), .hex (Intel HEX) or .elf firmware.
-// Emulates: full AVRe+ instruction set, Timer0/1/2 (normal, CTC, fast PWM,
-// phase-correct PWM, OC pin output), USART0 (bit-accurate TX waveform),
-// ADC, GPIO with pull-ups, INT0/INT1, pin-change interrupts, EEPROM,
-// watchdog, SPI/TWI stubs, sleep. UI: CPU/registers/disassembly (left),
+// The machines are the library's (include/nanoemu, build/lib/libnanoemu.a): AVR (AVRe+, timers, USART, ADC,
+// GPIO, interrupts, EEPROM, watchdog, sleep) and ARM Cortex-M0+ / M3 (Thumb-2, NVIC, SysTick, the SAMD21's
+// PORT / SERCOM / TCC / TC / ADC / DAC / EIC and the SAM3X's PIO / UART / USART / TC / PWM / ADC / DACC).
+// UI: CPU/registers/disassembly (left),
 // board, source, variables and serial console + PTY (center), pins, memory and
 // peripherals (right), and an oscilloscope / logic analyzer with FFT and
 // waterfall (bottom, or the whole screen).
 //
-// Files: src/emu.h (the MCU, debug info, disassembler), src/scope.h (sampling, FFT,
-// triggers), src/watch.h (watched variables), src/debugger.h (the UI and the loops).
+// Files: src/ui_util.h (POSIX, clock), src/scope.h (sampling, FFT, triggers), src/watch.h (watched variables),
+// src/debugger.h (the UI and the loops); the machines and the debug information come from the library.
 
-#include "src/emu.h"
+#include "src/ui_util.h"
 #include "src/scope.h"
 #include "src/watch.h"
 #include "src/debugger.h"
@@ -24,10 +25,14 @@
 static void usage(const char *p) {
     fprintf(stderr,
             "usage: %s [options] firmware.{bin,hex,elf}\n"
-            "  --mcu TYPE   nano / atmega328p (default), mega / atmega2560, attiny2313 (also for the attiny2313a);\n"
-            "               an .elf built for avr6 (Mega) or avr25 (ATtiny2313) selects it by itself;\n"
-            "               the Board menu in the TUI switches at run time\n"
-            "  --freq HZ    CPU clock, e.g. 20M, 8M or 16000000 (default 16M)\n"
+            "  --mcu TYPE   nano / atmega328p (default), mega / atmega2560, attiny2313 (also for the attiny2313a),\n"
+            "               zero / genuino_zero / samd21 / atsamd21g18a (Arduino Zero, 48 MHz Cortex-M0+),\n"
+            "               due / sam3x8e / atsam3x8e (Arduino Due, 84 MHz Cortex-M3);\n"
+            "               an .elf selects its board by itself (avr5 Nano, avr6 Mega, avr25 ATtiny2313, ARM by its\n"
+            "               load address: Due at 0x80000, else Zero), and so does the .elf next to a .hex or .bin;\n"
+            "               otherwise the Nano. The Board menu in the TUI switches at run time.\n"
+            "               A Zero .bin is placed after its 8K bootloader\n"
+            "  --freq HZ    (AVR boards) CPU clock, e.g. 20M, 8M or 16000000 (default 16M)\n"
             "  -c, --serial run without the TUI, in real time: serial TX to stdout, stdin to serial RX;\n"
             "               stops on Ctrl-C, a breakpoint, or after -H SECONDS\n"
             "  --speed X    with --serial: speed factor (1 = real time, 0 = as fast as possible)\n"
@@ -42,6 +47,9 @@ static void usage(const char *p) {
             "  --flash SIZE test with more flash than 32K: 64K or 128K\n",
             p);
 }
+
+static const double MIN_FREQ = 1e3, MAX_FREQ = 1e8;
+static const long MIN_RAM = 2048, MAX_RAM = 0xFF00, RAM_STEP = 256;
 
 // size in bytes: 4096, 8K, 64k
 static long parse_size(const char *t) {
@@ -66,7 +74,8 @@ int main(int argc, char **argv) {
     std::vector<std::string> bps, dirs, watch_specs;
     bool start_paused = false, serial_only = false;
     double speed = 1, hold_speed = 0.0001;
-    int mcu_type = -1;
+    int board = -1;
+    double freq = 0;
     long ram = 0, flash = 0;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
@@ -80,11 +89,14 @@ int main(int argc, char **argv) {
         else if (a == "--speed" && i + 1 < argc) speed = atof(argv[++i]);
         else if (a == "--hold-speed" && i + 1 < argc) hold_speed = atof(argv[++i]);
         else if (a == "--mcu" && i + 1 < argc) {
-            mcu_type = find_mcu(argv[++i]);
-            if (mcu_type < 0) { fprintf(stderr, "--mcu: atmega328p (nano), atmega2560 (mega), attiny2313 or attiny2313a\n"); return 1; }
+            board = nanoemu::find_board(argv[++i]);
+            if (board < 0) {
+                fprintf(stderr, "--mcu: atmega328p (nano), atmega2560 (mega), attiny2313 / attiny2313a, zero (atsamd21g18a) or due (atsam3x8e)\n");
+                return 1;
+            }
         } else if (a == "--freq" && i + 1 < argc) {
-            F_CPU = parse_freq(argv[++i]);
-            if (F_CPU < 1e3 || F_CPU > 1e8) { fprintf(stderr, "--freq: a clock such as 20M, 8M or 16000000\n"); return 1; }
+            freq = parse_freq(argv[++i]);
+            if (freq < MIN_FREQ || freq > MAX_FREQ) { fprintf(stderr, "--freq: a clock such as 20M, 8M or 16000000\n"); return 1; }
         }
         else if (a == "--ram" && i + 1 < argc) ram = parse_size(argv[++i]);
         else if (a == "--flash" && i + 1 < argc) flash = parse_size(argv[++i]);
@@ -92,19 +104,25 @@ int main(int argc, char **argv) {
         else if (a[0] == '-') { usage(argv[0]); return 1; }
         else file = a;
     }
-    if (mcu_type < 0 && !file.empty()) mcu_type = elf_mcu(file);
-    set_mcu(mcu_type < 0 ? MCU_ATMEGA328P : (McuType)mcu_type);
-    if ((ram || flash) && mcu->type != MCU_ATMEGA328P) { fprintf(stderr, "--ram and --flash: ATmega328P only\n"); return 1; }
+    if (board < 0 && !file.empty()) board = nanoemu::elf_board(file);
+    if (board < 0 && !file.empty()) {   // a .hex / .bin: the .elf next to it, as arduino-cli leaves them, names the board
+        size_t dot = file.rfind('.');
+        board = nanoemu::elf_board((dot == std::string::npos ? file : file.substr(0, dot)) + ".elf");
+    }
+    if (board < 0) board = nanoemu::BOARD_NANO;
+    nanoemu::Options o;
+    if ((ram || flash) && board != nanoemu::BOARD_NANO) { fprintf(stderr, "--ram and --flash: ATmega328P only\n"); return 1; }
+    if (freq && nanoemu::BOARDS[board].arch != nanoemu::ARCH_AVR) { fprintf(stderr, "--freq: AVR boards only\n"); return 1; }
+    o.f_cpu = freq;
     if (ram) {
-        if (ram < 2048 || ram > 0xFF00 || ram % 256) { fprintf(stderr, "--ram: 2048 to 65280 bytes, a multiple of 256 (e.g. 4096, 8K)\n"); return 1; }
-        RAM_END = 0x100 + (int)ram;
+        if (ram < MIN_RAM || ram > MAX_RAM || ram % RAM_STEP) { fprintf(stderr, "--ram: 2048 to 65280 bytes, a multiple of 256 (e.g. 4096, 8K)\n"); return 1; }
+        o.ram_bytes = (uint32_t)ram;
     }
     if (flash) {
         if (flash != 32768 && flash != 65536 && flash != 131072) { fprintf(stderr, "--flash: 32K, 64K or 128K\n"); return 1; }
-        FLASH_WORDS = (int)(flash / 2);
-        PC_MASK = FLASH_WORDS - 1;
+        o.flash_bytes = (uint32_t)flash;
     }
-    static Debugger *pdbg = new Debugger; // built after the sizes are known; large (pin logs), so on the heap
+    static Debugger *pdbg = new Debugger((nanoemu::Board)board, o); // large (pin logs), so on the heap
     Debugger &d = *pdbg;
     d.bp_specs = bps;
     d.src_dirs = dirs;
@@ -123,6 +141,6 @@ int main(int argc, char **argv) {
         if (file.empty()) { usage(argv[0]); return 1; }
         return d.run_headless(hsecs, inject);
     }
-    d.m.paused = start_paused || file.empty();
+    d.m->paused = start_paused || file.empty();
     return d.run_tui();
 }

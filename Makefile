@@ -1,7 +1,8 @@
-# nanoemu - Arduino Nano / Mega / ATtiny2313 emulator with a terminal debugger (C++11; UI: Graphicx).
+# nanoemu - Arduino Nano / Mega / ATtiny2313 / Zero / Due emulator with a terminal debugger (C++11; UI: Graphicx).
 #
-#   make            nanoemu (and build/lib/libgraphicx.a from the Graphicx sources); first fetches /
+#   make            nanoemu (and build/lib/libnanoemu.a, build/lib/libgraphicx.a); first fetches /
 #                   updates the submodules (recursively): make UPDATE=0 leaves them alone
+#   make lib        build/lib/libnanoemu.a only: the machines as a library (headers in include/nanoemu)
 #   make test       build and run tests/test_nanoemu (offscreen UI tests included)
 #   make examples   rebuild the example firmware (needs arduino-cli with the arduino:avr core)
 #   make logos      regenerate logos/ from tools/logo.cpp
@@ -23,7 +24,9 @@ CXX      ?= c++
 GRAPHICX ?= external/Graphicx
 CXXFLAGS ?= -O2 -Wall -Wextra -Wno-unused-parameter
 # Always added, even when CXXFLAGS is given on the command line (make CXXFLAGS="-O2 -Werror").
-NANO_FLAGS = -std=c++11 -MMD -MP -I$(GRAPHICX)/include -isystem $(GRAPHICX)/third_party
+NANO_FLAGS = -std=c++11 -MMD -MP -Iinclude -I$(GRAPHICX)/include -isystem $(GRAPHICX)/third_party
+# the library builds with no Graphicx at all
+LIB_FLAGS  = -std=c++11 -MMD -MP -Iinclude
 
 ifeq ($(shell uname),Darwin)
 LIBS =
@@ -38,11 +41,25 @@ endif
 GFX_SRCS := $(wildcard $(GRAPHICX)/src/*.cpp)
 GFX_OBJS := $(patsubst $(GRAPHICX)/src/%.cpp,build/gfx/%.o,$(GFX_SRCS))
 LIB_GFX  := build/lib/libgraphicx.a
-HEADERS  := $(wildcard src/*.h)
+HEADERS  := $(wildcard src/*.h) $(wildcard include/nanoemu/*.h)
+LIB_SRCS := $(wildcard src/lib/*.cpp)
+LIB_OBJS := $(patsubst src/lib/%.cpp,build/lib/obj/%.o,$(LIB_SRCS))
+LIB_NANO := build/lib/libnanoemu.a
 
-.PHONY: all test examples clean
+.PHONY: all lib test examples clean
 
 all: nanoemu
+
+lib: $(LIB_NANO)
+
+build/lib/obj/%.o: src/lib/%.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(LIB_FLAGS) $(CXXFLAGS) -c $< -o $@
+
+$(LIB_NANO): $(LIB_OBJS)
+	@mkdir -p $(dir $@)
+	rm -f $@
+	ar rcs $@ $^
 
 build/gfx/%.o: $(GRAPHICX)/src/%.cpp
 	@mkdir -p $(dir $@)
@@ -53,15 +70,32 @@ $(LIB_GFX): $(GFX_OBJS)
 	rm -f $@
 	ar rcs $@ $^
 
-nanoemu: nanoemu.cpp $(HEADERS) $(LIB_GFX)
-	$(CXX) $(NANO_FLAGS) $(CXXFLAGS) -o $@ nanoemu.cpp $(LIB_GFX) $(LIBS)
+nanoemu: nanoemu.cpp $(HEADERS) $(LIB_NANO) $(LIB_GFX)
+	$(CXX) $(NANO_FLAGS) $(CXXFLAGS) -o $@ nanoemu.cpp $(LIB_NANO) $(LIB_GFX) $(LIBS)
 
-bin/test_nanoemu: tests/test_nanoemu.cpp $(HEADERS) $(LIB_GFX)
+bin/test_nanoemu: tests/test_nanoemu.cpp $(HEADERS) $(LIB_NANO) $(LIB_GFX)
 	@mkdir -p bin
-	$(CXX) $(NANO_FLAGS) $(CXXFLAGS) -o $@ tests/test_nanoemu.cpp $(LIB_GFX) $(LIBS)
+	$(CXX) $(NANO_FLAGS) $(CXXFLAGS) -o $@ tests/test_nanoemu.cpp $(LIB_NANO) $(LIB_GFX) $(LIBS)
 
-test: bin/test_nanoemu
+bin/test_thumb: tests/test_thumb.cpp tests/thumb_cases.h $(HEADERS) $(LIB_NANO)
+	@mkdir -p bin
+	$(CXX) $(LIB_FLAGS) $(CXXFLAGS) -o $@ tests/test_thumb.cpp $(LIB_NANO)
+
+# malformed .elf files and DWARF (tests/hostile/ from tools/gen_hostile.py): every load must end bounded
+bin/test_hostile: tests/test_hostile.cpp $(HEADERS) $(LIB_NANO)
+	@mkdir -p bin
+	$(CXX) $(LIB_FLAGS) $(CXXFLAGS) -o $@ tests/test_hostile.cpp $(LIB_NANO)
+
+# two machines in one process, through the library's API only
+bin/api_example: examples/api/two_boards.cpp $(LIB_NANO)
+	@mkdir -p bin
+	$(CXX) $(LIB_FLAGS) $(CXXFLAGS) -o $@ examples/api/two_boards.cpp $(LIB_NANO)
+
+test: bin/test_nanoemu bin/test_thumb bin/test_hostile bin/api_example
+	./bin/test_thumb
+	./bin/test_hostile
 	./bin/test_nanoemu
+	./bin/api_example examples/blink/blink.elf examples/zero/zero.elf examples/due/due.elf
 
 # Rebuild the example firmware (needs arduino-cli with the arduino:avr core)
 examples:
@@ -80,4 +114,4 @@ logos: bin/logo
 clean:
 	rm -rf nanoemu bin build
 
--include $(GFX_OBJS:.o=.d)
+-include $(GFX_OBJS:.o=.d) $(LIB_OBJS:.o=.d)

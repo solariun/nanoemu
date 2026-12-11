@@ -22,14 +22,17 @@
 //  turns bytes + type into text ("42", "0x0123 → 0x1F", "{x=1, y=2}") and
 //  children() lists struct members / array elements for a tree view.
 //
-//  Addresses: code is in flash bytes (what DWARF uses on AVR); data addresses
-//  0x800000 + n are SRAM index n.  A variable that lives in registers takes as
-//  many consecutive registers as its size (avr-gcc's convention) unless the
-//  expression gives explicit DW_OP_piece parts.
+//  Addresses: code is in bytes.  AVR: data addresses 0x800000 + n are SRAM
+//  index n, and a variable that lives in registers takes as many consecutive
+//  registers as its size (avr-gcc's convention) unless the expression gives
+//  DW_OP_piece parts.  ARM: data addresses are bus addresses, registers are
+//  32 bits, and frame bases use DW_OP_call_frame_cfa (Machine::cfa, which the
+//  caller computes from .debug_frame).
 // ============================================================================
 #ifndef NANOEMU_DWARF_H
 #define NANOEMU_DWARF_H
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -151,24 +154,53 @@ struct Location {
     bool memory() const { return ok() && pieces.size() == 1 && pieces[0].kind == Piece::MEM; }
 };
 
-// The machine state a location expression reads.
+// The machine state a location expression reads.  AVR: 32 one-byte registers (a value spans consecutive
+// registers), DWARF register 32 is SP, data addresses are 0x800000 + n.  ARM: 16 four-byte registers, r13 is
+// SP, data addresses are the bus addresses; the frame base is usually the CFA (from .debug_frame).
 struct Machine {
-    const uint8_t *ram = 0;          // data space (r0..r31 at 0..31, I/O, SRAM)
-    uint32_t ram_size = 0;
-    uint16_t sp = 0;
-    uint8_t reg(int r) const { return r >= 0 && r < 32 && (uint32_t)r < ram_size ? ram[r] : 0; }
-    uint8_t byte(uint32_t a) const { return a < ram_size ? ram[a] : 0; }
+    uint32_t regs[32] = {0};
+    int nregs = 0, reg_bytes = 1, sp_reg = 32;
+    uint32_t sp = 0, pc = 0;
+    uint32_t data_base = 0;          // the DWARF address of data address 0 (AVR 0x800000)
+    uint32_t mem_lo = 0, mem_hi = 0; // readable data addresses (for pointers)
+    bool have_cfa = false;
+    uint32_t cfa = 0;
+    const void *mem = 0;
+    uint8_t (*byte_fn)(const void *ctx, uint32_t addr) = 0;
+    uint8_t byte(uint32_t a) const { return byte_fn ? byte_fn(mem, a) : 0; }
+    bool readable(uint32_t a, uint32_t n) const { return a >= mem_lo && a + n <= mem_hi; }
+    // a register's value (AVR: the pair r, r+1; register 32 is SP)
+    int64_t regval(int r) const {
+        if (r == sp_reg) return sp;
+        if (r < 0 || r >= nregs) return 0;
+        if (reg_bytes == 1) return (int64_t)(regs[r] | (r + 1 < nregs ? regs[r + 1] << 8 : 0));
+        return (int64_t)regs[r];
+    }
+    // byte k of a value held in registers from r up
+    uint8_t reg_byte(int r, uint32_t k) const {
+        if (r == sp_reg) return (uint8_t)(sp >> (8 * (k & 3)));
+        if (reg_bytes == 1) { int q = r + (int)k; return q >= 0 && q < nregs ? (uint8_t)regs[q] : 0; }
+        int q = r + (int)(k / 4);
+        return q >= 0 && q < nregs ? (uint8_t)(regs[q] >> (8 * (k % 4))) : 0;
+    }
+    // a DWARF data address -> the machine's data address
+    uint32_t data_addr(int64_t a) const {
+        if (data_base) return (uint32_t)(a >= (int64_t)data_base ? a - data_base : a & 0xFFFF);
+        return (uint32_t)a;
+    }
 };
 
 class Info {
 public:
+    // where globals live in DWARF addresses (AVR: SRAM at 0x800000; ARM: the SRAM's own range)
+    uint32_t data_base = 0x800000, data_lo = 0x800000, data_hi = 0x810000;
     std::vector<Type> types;
     std::vector<Scope> scopes;
     std::vector<Global> globals;
     std::vector<std::string> cu_names;
     std::string error;
 
-    void clear() { types.clear(); scopes.clear(); globals.clear(); cu_names.clear(); error.clear(); type_at.clear(); }
+    void clear() { types.clear(); scopes.clear(); globals.clear(); cu_names.clear(); cu_start.clear(); error.clear(); type_at.clear(); }
     bool empty() const { return scopes.empty() && globals.empty(); }
 
     // ---------------------------------------------------------- parsing --
@@ -176,8 +208,9 @@ public:
               Section ranges, Section rnglists) {
         clear();
         sec_str = str; sec_line_str = line_str; sec_loc = loc; sec_loclists = loclists; sec_ranges = ranges; sec_rnglists = rnglists;
+        if (!info.data) return true;   // no .debug_info: nothing to read
         Cursor c = {info.data, info.data + info.size};
-        while (c.p + 11 <= c.end) {
+        while (c.end - c.p >= 11) {
             const uint8_t *unit = c.p;
             uint32_t len = c.u32();
             if (len == 0xFFFFFFFF || len < 7 || len > (uint32_t)(c.end - c.p)) { error = "unsupported .debug_info unit"; break; }
@@ -231,19 +264,21 @@ public:
 
     // ------------------------------------------------------------ types --
     // Strips typedefs and const / volatile.
+    static const int MAX_TYPE_DEPTH = 32;   // typedef / pointer / array chains deeper than this are crafted (or cyclic)
     int strip(int t) const {
-        for (int n = 0; t >= 0 && n < 32; n++) {
+        for (int n = 0; t >= 0 && n < MAX_TYPE_DEPTH; n++) {
             Kind k = types[t].kind;
             if (k != K_TYPEDEF && k != K_CONST && k != K_VOLATILE) return t;
             t = types[t].target;
         }
         return t;
     }
-    uint32_t size_of(int t) const {
-        for (int n = 0; t >= 0 && n < 32; n++) {
+    uint32_t size_of(int t, int depth = 0) const {
+        if (depth > MAX_TYPE_DEPTH) return 0;     // a type that contains itself: crafted DWARF
+        for (int n = 0; t >= 0 && n < MAX_TYPE_DEPTH; n++) {
             const Type &ty = types[t];
             if (ty.kind == K_ARRAY) {
-                uint32_t e = size_of(ty.target), total = e;
+                uint32_t e = size_of(ty.target, depth + 1), total = e;
                 for (size_t i = 0; i < ty.dims.size(); i++) total *= ty.dims[i];
                 return ty.size ? ty.size : total;
             }
@@ -252,16 +287,17 @@ public:
         }
         return 0;
     }
-    std::string type_name(int t) const {
+    std::string type_name(int t, int depth = 0) const {
         if (t < 0) return "void";
+        if (depth > MAX_TYPE_DEPTH) return "...";
         const Type &ty = types[t];
         switch (ty.kind) {
-        case K_POINTER: return type_name(ty.target) + "*";
-        case K_REF: return type_name(ty.target) + "&";
-        case K_CONST: return "const " + type_name(ty.target);
-        case K_VOLATILE: return "volatile " + type_name(ty.target);
+        case K_POINTER: return type_name(ty.target, depth + 1) + "*";
+        case K_REF: return type_name(ty.target, depth + 1) + "&";
+        case K_CONST: return "const " + type_name(ty.target, depth + 1);
+        case K_VOLATILE: return "volatile " + type_name(ty.target, depth + 1);
         case K_ARRAY: {
-            std::string s = type_name(ty.target);
+            std::string s = type_name(ty.target, depth + 1);
             for (size_t i = 0; i < ty.dims.size(); i++) s += ty.dims[i] ? "[" + std::to_string(ty.dims[i]) + "]" : "[]";
             return s;
         }
@@ -299,35 +335,45 @@ public:
         if (fb_scope >= 0) {
             const std::vector<uint8_t> *fe = expr_at(scopes[fb_scope].frame_base, pc);
             if (fe) {
-                Location f = eval(*fe, m, 0, false, L.error);
+                Location f = eval(*fe, m, 0, false, L.error, scopes[fb_scope].cu);
                 if (f.pieces.size() == 1 && f.pieces[0].kind == Piece::MEM) { fb = f.pieces[0].addr; have_fb = true; }
                 else if (f.pieces.size() == 1 && f.pieces[0].kind == Piece::REG) {
                     int r = (int)f.pieces[0].addr;
-                    fb = r == 32 ? m.sp : (m.reg(r) | m.reg(r + 1) << 8);
+                    fb = m.regval(r);
                     have_fb = true;
                 }
                 L.error.clear();
             }
         }
-        return eval(*e, m, fb, have_fb, L.error);
+        return eval(*e, m, fb, have_fb, L.error, fb_scope >= 0 ? scopes[fb_scope].cu : -1);
     }
 
     // Reads `n` bytes of a located variable (false when unavailable).
-    static bool read_bytes(const Location &L, uint32_t n, const Machine &m, std::vector<uint8_t> &out) {
+    // known (optional): per byte, 1 when a piece gave it, 0 for a piece with no location (a struct's padding,
+    // or a member the compiler dropped at this PC: the formatter shows that one as <optimized out>)
+    static const uint32_t MAX_VALUE_BYTES = 64 * 1024;   // larger than any variable of the boards' RAM
+    static bool read_bytes(const Location &L, uint32_t n, const Machine &m, std::vector<uint8_t> &out, std::vector<uint8_t> *known = 0) {
         out.clear();
+        n = std::min(n, MAX_VALUE_BYTES);
+        if (known) known->clear();
         if (!L.ok()) return false;
+        bool any = false;
         for (size_t i = 0; i < L.pieces.size() && out.size() < n; i++) {
             const Piece &p = L.pieces[i];
             uint32_t want = p.size ? p.size : n - (uint32_t)out.size();
+            any = any || p.kind != Piece::NONE;
             for (uint32_t k = 0; k < want && out.size() < n; k++) {
                 switch (p.kind) {
                 case Piece::MEM: out.push_back(m.byte(p.addr + k)); break;
-                case Piece::REG: out.push_back(p.addr == 32 ? (uint8_t)(m.sp >> (8 * k)) : m.reg((int)p.addr + (int)k)); break;
+                case Piece::REG: out.push_back(m.reg_byte((int)p.addr, k)); break;
                 case Piece::VALUE: out.push_back(k < 8 ? (uint8_t)(p.value >> (8 * k)) : 0); break;
-                default: return false;
+                default: out.push_back(0); break;
                 }
+                if (known) known->push_back(p.kind != Piece::NONE);
             }
         }
+        if (!any) return false;
+        if (known) known->resize(n, 1);
         while (out.size() < n) out.push_back(0);
         return true;
     }
@@ -335,7 +381,13 @@ public:
     // ------------------------------------------------------ formatting --
     // One-line value of `type` from its bytes.  `depth` limits nesting in
     // aggregates.
-    std::string format(int type, const uint8_t *b, uint32_t n, const Machine &m, int depth = 0) const {
+    // all of [off, off + size) known (no mask: everything is)
+    static bool known_range(const uint8_t *known, uint32_t n, uint32_t off, uint32_t size) {
+        if (!known) return true;
+        for (uint32_t k = off; k < off + size && k < n; k++) if (!known[k]) return false;
+        return true;
+    }
+    std::string format(int type, const uint8_t *b, uint32_t n, const Machine &m, int depth = 0, const uint8_t *known = 0) const {
         int t = strip(type);
         if (t < 0) return "?";
         const Type &ty = types[t];
@@ -348,18 +400,18 @@ public:
         }
         case K_POINTER:
         case K_REF: {
-            uint32_t a = (uint32_t)load_int(b, std::min<uint32_t>(n, 2), false);
+            uint32_t a = (uint32_t)load_int(b, std::min<uint32_t>(n, 4), false);
             char buf[64];
             if (!a) return ty.kind == K_REF ? "0x0000" : "nullptr";
             int tt = strip(ty.target);
             std::string s = std::string(ty.kind == K_REF ? "@" : "") ;
-            snprintf(buf, sizeof buf, "0x%04X", a);
+            snprintf(buf, sizeof buf, m.data_base ? "0x%04X" : "0x%08X", a);
             s += buf;
             // char*: show the string; other pointees: their value
-            if (tt >= 0 && types[tt].kind == K_BASE && types[tt].name == "char" && a < m.ram_size)  // char*, not uint8_t*
+            if (tt >= 0 && types[tt].kind == K_BASE && types[tt].name == "char" && m.readable(a, 1))  // char*, not uint8_t*
                 return s + " " + quote(m, a, 24);
             uint32_t ts = size_of(ty.target);
-            if (tt >= 0 && ts && ts <= 8 && a + ts <= m.ram_size && depth == 0 && types[tt].kind != K_STRUCT && types[tt].kind != K_UNION) {
+            if (tt >= 0 && ts && ts <= 8 && m.readable(a, ts) && depth == 0 && types[tt].kind != K_STRUCT && types[tt].kind != K_UNION) {
                 std::vector<uint8_t> v(ts);
                 for (uint32_t k = 0; k < ts; k++) v[k] = m.byte(a + k);
                 return s + " → " + format(ty.target, &v[0], ts, m, depth + 1);
@@ -398,7 +450,8 @@ public:
                 if (i) s += ", ";
                 if (i >= 6) { s += "..."; break; }
                 const Member &mb = ty.members[i];
-                s += (mb.name.empty() ? "?" : mb.name) + "=" + member_value(mb, b, n, m, depth + 1);
+                bool have = known_range(known, n, mb.offset, mb.bit_size ? 1 : std::max<uint32_t>(1, size_of(mb.type)));
+                s += (mb.name.empty() ? "?" : mb.name) + "=" + (have ? member_value(mb, b, n, m, depth + 1) : std::string("<optimized out>"));
             }
             return s + "}";
         }
@@ -501,12 +554,16 @@ private:
 
     Section sec_str, sec_line_str, sec_loc, sec_loclists, sec_ranges, sec_rnglists;
     std::map<uint32_t, int> type_at;                    // .debug_info offset -> types index
+    std::vector<uint32_t> cu_start;                     // per unit: its header's .debug_info offset (typed operations
+                                                        // name base types relative to it)
     std::map<uint32_t, Die> dies;                       // offset -> die (types, subprograms, vars: for origins)
     struct PendingVar { int scope; uint32_t die; };
     std::vector<PendingVar> pending_vars;
     struct PendingGlobal { uint32_t die; int cu; uint32_t owner; bool local; }; // owner: the enclosing subprogram DIE
     std::vector<PendingGlobal> pending_globals;
-    std::vector<std::pair<int, uint32_t> > pending_type_refs; // filled in resolve()
+    std::vector<std::pair<int, uint32_t> > pending_type_refs; // a type's target, filled in resolve()
+    struct PendingMember { int type; size_t member; uint32_t ref; };
+    std::vector<PendingMember> pending_member_refs;          // a struct member's type, filled in resolve()
 
     static void parse_abbrevs(Section s, uint32_t off, std::map<uint64_t, Abbrev> &out) {
         Cursor c = {s.data + off, s.data + s.size};
@@ -535,20 +592,27 @@ private:
         return std::string(p, strnlen(p, s.size - o));
     }
 
+    // a block attribute: its length is clamped to the bytes the section has
+    static void block(Cursor &c, uint64_t len, Val &v) {
+        uint64_t left = (uint64_t)(c.end - c.p);
+        v.len = (uint32_t)std::min(len, left);
+        v.block = c.p;
+        c.skip(v.len);
+    }
     // Reads one attribute value; false on an unknown form.
     bool read_val(Cursor &c, const Unit &u, uint32_t form, int64_t implicit, Val &v) {
         v.form = form;
         int off_size = 4;
         switch (form) {
         case 0x01: v.u = c.un(u.addr_size); break;                 // addr
-        case 0x03: v.len = c.u16(); v.block = c.p; c.skip(v.len); break;
-        case 0x04: v.len = c.u32(); v.block = c.p; c.skip(v.len); break;
+        case 0x03: block(c, c.u16(), v); break;
+        case 0x04: block(c, c.u32(), v); break;
         case 0x05: v.u = c.u16(); v.s = (int16_t)v.u; break;
         case 0x06: v.u = c.u32(); v.s = (int32_t)v.u; break;
         case 0x07: v.u = c.u64(); v.s = (int64_t)v.u; break;
         case 0x08: v.str = c.cstr(); break;
-        case 0x09: case 0x18: v.len = (uint32_t)c.uleb(); v.block = c.p; c.skip(v.len); break;
-        case 0x0a: v.len = c.u8(); v.block = c.p; c.skip(v.len); break;
+        case 0x09: case 0x18: block(c, c.uleb(), v); break;
+        case 0x0a: block(c, c.u8(), v); break;
         case 0x0b: v.u = c.u8(); v.s = (int8_t)v.u; break;
         case 0x0c: v.u = c.u8(); break;
         case 0x0d: v.s = c.sleb(); v.u = (uint64_t)v.s; break;
@@ -560,7 +624,10 @@ private:
         case 0x13: v.u = c.u32() + (u.start - u.base); break;
         case 0x14: v.u = c.u64() + (u.start - u.base); break;
         case 0x15: v.u = c.uleb() + (u.start - u.base); break;
-        case 0x16: { uint32_t f = (uint32_t)c.uleb(); return read_val(c, u, f, implicit, v); }
+        case 0x16: {   // indirect: the form follows; an indirect to an indirect is not valid DWARF
+            uint32_t f = (uint32_t)c.uleb();
+            return f != 0x16 && read_val(c, u, f, implicit, v);
+        }
         case 0x17: v.u = c.un(off_size); break;                  // sec_offset
         case 0x19: v.u = 1; break;                                 // flag_present
         case 0x1a: case 0x22: case 0x23: v.u = c.uleb(); break;   // strx / loclistx / rnglistx (no base support)
@@ -617,6 +684,7 @@ private:
         std::vector<Frame> stack;
         int cu_index = (int)cu_names.size();
         cu_names.push_back("");
+        cu_start.push_back((uint32_t)(u.start - u.base));
         u.index = cu_index;
         while (c.ok()) {
             uint32_t off = (uint32_t)(c.p - u.base);
@@ -670,7 +738,10 @@ private:
                     }
                 }
                 types[parent_type].members.push_back(mb);
-                if (d.has(A_TYPE)) pending_type_refs.push_back(std::make_pair(-(parent_type + 1) * 4096 - (int)types[parent_type].members.size(), (uint32_t)d.at[A_TYPE].u));
+                if (d.has(A_TYPE)) {
+                    PendingMember pm = {parent_type, types[parent_type].members.size() - 1, (uint32_t)d.at[A_TYPE].u};
+                    pending_member_refs.push_back(pm);
+                }
             } else if (d.tag == T_ENUMERATOR && parent_type >= 0) {
                 int64_t v = d.has(A_CONST_VALUE) ? d.at[A_CONST_VALUE].s : 0;
                 if (d.has(A_CONST_VALUE) && (d.at[A_CONST_VALUE].form == 0x0f)) v = (int64_t)d.at[A_CONST_VALUE].u;
@@ -829,7 +900,7 @@ private:
                 else if (k == 7) { lo = (uint32_t)c.un(u.addr_size); hi = (uint32_t)c.un(u.addr_size); }
                 else if (k == 8) { lo = (uint32_t)c.un(u.addr_size); hi = lo + (uint32_t)c.uleb(); }
                 else break;
-                uint32_t n = (uint32_t)c.uleb();
+                uint32_t n = (uint32_t)std::min<uint64_t>(c.uleb(), (uint64_t)(c.end - c.p));
                 const uint8_t *e = c.p;
                 c.skip(n);
                 if (have && hi > lo) { LocRange l = {lo, hi, std::vector<uint8_t>(e, e + n)}; r.push_back(l); }
@@ -842,7 +913,7 @@ private:
                 uint64_t a = c.un(u.addr_size), b = c.un(u.addr_size);
                 if (!a && !b) break;
                 if (a == all) { base = (uint32_t)b; continue; }
-                uint32_t n = c.u16();
+                uint32_t n = std::min<uint32_t>(c.u16(), (uint32_t)(c.end - c.p));
                 const uint8_t *e = c.p;
                 c.skip(n);
                 if (b > a) { LocRange l = {base + (uint32_t)a, base + (uint32_t)b, std::vector<uint8_t>(e, e + n)}; r.push_back(l); }
@@ -885,15 +956,11 @@ private:
     }
 
     void resolve() {
-        for (size_t i = 0; i < pending_type_refs.size(); i++) {
-            int who = pending_type_refs[i].first;
-            int t = type_ref(pending_type_refs[i].second);
-            if (who >= 0) types[who].target = t;
-            else {
-                int k = -who;
-                int ti = k / 4096 - 1, mi = k % 4096 - 1;
-                if (ti >= 0 && ti < (int)types.size() && mi >= 0 && mi < (int)types[ti].members.size()) types[ti].members[mi].type = t;
-            }
+        for (size_t i = 0; i < pending_type_refs.size(); i++)
+            types[pending_type_refs[i].first].target = type_ref(pending_type_refs[i].second);
+        for (size_t i = 0; i < pending_member_refs.size(); i++) {
+            const PendingMember &pm = pending_member_refs[i];
+            types[pm.type].members[pm.member].type = type_ref(pm.ref);
         }
         // array byte size; struct declarations: use the definition with the same name
         std::map<std::string, int> defs;
@@ -933,11 +1000,11 @@ private:
             Cursor e = {lv.block + 1, lv.block + lv.len};
             uint32_t a = (uint32_t)e.un(4);
             if (lv.len == 3) { Cursor e2 = {lv.block + 1, lv.block + 3}; a = e2.u16(); }
-            if (a < 0x800000 || a >= 0x810000) continue;
+            if (a < data_lo || a >= data_hi) continue;
             Global g;
             g.name = name_of(p.die);
             if (g.name.empty()) continue;
-            g.addr = a - 0x800000;
+            g.addr = a - data_base;
             const Val *t = attr_of(p.die, A_TYPE);
             g.type = t ? type_ref((uint32_t)t->u) : -1;
             if (p.local) { g.owner = name_of(p.owner); if (g.owner.empty()) g.owner = "?"; }
@@ -946,20 +1013,57 @@ private:
             seen[g.addr] = true;
             globals.push_back(g);
         }
-        pending_type_refs.clear(); pending_vars.clear(); pending_globals.clear(); pending_scope_names.clear();
+        pending_type_refs.clear(); pending_member_refs.clear(); pending_vars.clear(); pending_globals.clear(); pending_scope_names.clear();
         var_locs.clear(); dies.clear();
     }
 
     // ------------------------------------------------- expressions --
-    Location eval(const std::vector<uint8_t> &x, const Machine &m, int64_t fb, bool have_fb, std::string &err) const {
+    // A stack entry: an integer, or (after DW_OP_convert / DW_OP_const_type to a float base type, as gcc writes
+    // for a value it computes, such as raw * 3.3f / 1023) a float of 4 or 8 bytes.
+    struct Sv {
+        int64_t i = 0;
+        double f = 0;
+        int fsize = 0;                 // 0: integer
+        Sv(int64_t v = 0) : i(v) {}
+        operator int64_t &() { return i; }
+        operator int64_t() const { return i; }
+        static Sv real(double v, int size) { Sv s; s.f = v; s.fsize = size; s.i = (int64_t)v; return s; }
+        uint64_t bits() const {        // the value as its bytes (a piece of a variable)
+            if (fsize == 4) { float x = (float)f; uint32_t b; memcpy(&b, &x, 4); return b; }
+            if (fsize == 8) { uint64_t b; memcpy(&b, &f, 8); return b; }
+            return (uint64_t)i;
+        }
+        double num() const { return fsize ? f : (double)i; }
+    };
+    // a base type named by its offset in the unit (0: the generic integer)
+    const Type *base_type(int cu, uint64_t off) const {
+        if (!off || cu < 0 || cu >= (int)cu_start.size()) return 0;
+        std::map<uint32_t, int>::const_iterator it = type_at.find(cu_start[cu] + (uint32_t)off);
+        return it == type_at.end() ? 0 : &types[it->second];
+    }
+    // a value to a base type: a float, or an integer cut to the type's size (and sign-extended if signed)
+    static Sv convert(const Sv &v, const Type *t) {
+        if (t && t->enc == E_FLOAT) return Sv::real(v.num(), t->size == 8 ? 8 : 4);
+        int64_t i = v.fsize ? (int64_t)v.f : v.i;
+        if (t && t->size > 0 && t->size < 8) {
+            uint64_t mask = ((uint64_t)1 << (8 * t->size)) - 1;
+            uint64_t u = (uint64_t)i & mask;
+            bool sgn = t->enc == E_SIGNED || t->enc == E_SCHAR;
+            if (sgn && (u >> (8 * t->size - 1)) & 1) u |= ~mask;
+            i = (int64_t)u;
+        }
+        return Sv(i);
+    }
+
+    Location eval(const std::vector<uint8_t> &x, const Machine &m, int64_t fb, bool have_fb, std::string &err, int cu = -1) const {
         Location L;
-        std::vector<int64_t> st;
+        std::vector<Sv> st;
         Cursor c = {x.empty() ? 0 : &x[0], x.empty() ? 0 : &x[0] + x.size()};
         int reg = -1;              // pending register location
         bool stack_value = false;
         Piece pending;
         bool have_pending = false;
-        auto regval = [&](int r) -> int64_t { return r == 32 ? m.sp : (m.reg(r) | m.reg(r + 1) << 8); };
+        auto regval = [&](int r) -> int64_t { return m.regval(r); };
         while (c.ok()) {
             uint8_t op = c.u8();
             if (op >= 0x30 && op <= 0x4f) { st.push_back(op - 0x30); continue; }              // lit
@@ -967,7 +1071,7 @@ private:
             if (op >= 0x70 && op <= 0x8f) { st.push_back(regval(op - 0x70) + c.sleb()); continue; } // breg
             switch (op) {
             case 0x03: st.push_back((int64_t)c.u32()); break;                                  // addr
-            case 0x06: if (!st.empty()) { uint32_t a = (uint32_t)st.back(); st.back() = m.byte(a) | m.byte(a + 1) << 8; } break; // deref (2 bytes)
+            case 0x06: if (!st.empty()) { uint32_t a = m.data_addr(st.back()); int64_t v = 0; for (int k = 0; k < (m.data_base ? 2 : 4); k++) v |= (int64_t)m.byte(a + k) << (8 * k); st.back() = v; } break; // deref (an address)
             case 0x08: st.push_back(c.u8()); break;
             case 0x09: st.push_back((int8_t)c.u8()); break;
             case 0x0a: st.push_back(c.u16()); break;
@@ -984,16 +1088,28 @@ private:
             case 0x16: if (st.size() >= 2) std::swap(st[st.size() - 1], st[st.size() - 2]); break; // swap
             case 0x1a: case 0x1b: case 0x1c: case 0x1d: case 0x1e: case 0x21: case 0x22: case 0x24: case 0x25: case 0x26: case 0x27: {
                 if (st.size() < 2) break;
+                if (st.back().fsize || st[st.size() - 2].fsize) {                           // float arithmetic
+                    Sv bv = st.back(); st.pop_back();
+                    Sv &av = st.back();
+                    int sz = std::max(av.fsize, bv.fsize);
+                    double a = av.num(), b = bv.num();
+                    if (op == 0x1b) av = Sv::real(b ? a / b : 0, sz);
+                    else if (op == 0x1c) av = Sv::real(a - b, sz);
+                    else if (op == 0x1e) av = Sv::real(a * b, sz);
+                    else if (op == 0x22) av = Sv::real(a + b, sz);
+                    else { err = "unsupported float operation"; L.pieces.clear(); return L; }
+                    break;
+                }
                 int64_t b = st.back(); st.pop_back();
                 int64_t &a = st.back();
                 switch (op) {
                 case 0x1a: a &= b; break;
-                case 0x1b: a = b ? a / b : 0; break;
-                case 0x1c: a -= b; break;
-                case 0x1d: a = b ? a % b : 0; break;
-                case 0x1e: a *= b; break;
+                case 0x1b: a = !b ? 0 : b == -1 ? (int64_t)(0 - (uint64_t)a) : a / b; break;   // (INT64_MIN / -1 traps)
+                case 0x1c: a = (int64_t)((uint64_t)a - (uint64_t)b); break;   // wrapping, as the DWARF stack is
+                case 0x1d: a = !b || b == -1 ? 0 : a % b; break;
+                case 0x1e: a = (int64_t)((uint64_t)a * (uint64_t)b); break;
                 case 0x21: a |= b; break;
-                case 0x22: a += b; break;
+                case 0x22: a = (int64_t)((uint64_t)a + (uint64_t)b); break;
                 case 0x24: a = (int64_t)((uint64_t)a << (b & 63)); break;
                 case 0x25: a = (int64_t)((uint64_t)a >> (b & 63)); break;
                 case 0x26: a >>= (b & 63); break;
@@ -1001,7 +1117,44 @@ private:
                 }
                 break;
             }
-            case 0x1f: if (!st.empty()) st.back() = -st.back(); break;
+            case 0x1f: if (!st.empty()) st.back() = st.back().fsize ? Sv::real(-st.back().f, st.back().fsize) : Sv(-st.back().i); break;
+            case 0x29: case 0x2a: case 0x2b: case 0x2c: case 0x2d: case 0x2e: {                // eq ge gt le lt ne
+                if (st.size() < 2) break;
+                Sv bv = st.back(); st.pop_back();
+                Sv &av = st.back();
+                bool fl = av.fsize || bv.fsize;
+                double a = fl ? av.num() : 0, b = fl ? bv.num() : 0;
+                int64_t ai = av.i, bi = bv.i;
+                bool r = op == 0x29 ? (fl ? a == b : ai == bi) : op == 0x2a ? (fl ? a >= b : ai >= bi)
+                       : op == 0x2b ? (fl ? a > b : ai > bi) : op == 0x2c ? (fl ? a <= b : ai <= bi)
+                       : op == 0x2d ? (fl ? a < b : ai < bi) : (fl ? a != b : ai != bi);
+                av = Sv(r ? 1 : 0);
+                break;
+            }
+            case 0xa4: case 0xf4: {                                                              // const_type
+                const Type *t = base_type(cu, c.uleb());
+                uint32_t n = c.u8();
+                uint64_t bits = 0;
+                for (uint32_t k = 0; k < n; k++) { uint8_t b = c.u8(); if (k < 8) bits |= (uint64_t)b << (8 * k); }
+                if (t && t->enc == E_FLOAT && n == 4) { float f; uint32_t b32 = (uint32_t)bits; memcpy(&f, &b32, 4); st.push_back(Sv::real(f, 4)); }
+                else if (t && t->enc == E_FLOAT && n == 8) { double d; memcpy(&d, &bits, 8); st.push_back(Sv::real(d, 8)); }
+                else st.push_back(convert(Sv((int64_t)bits), t));
+                break;
+            }
+            case 0xa8: case 0xf7: {                                                              // convert
+                const Type *t = base_type(cu, c.uleb());
+                if (!st.empty()) st.back() = convert(st.back(), t);
+                break;
+            }
+            case 0xa9: case 0xf9: {                                                              // reinterpret
+                const Type *t = base_type(cu, c.uleb());
+                if (st.empty()) break;
+                uint64_t bits = st.back().bits();
+                if (t && t->enc == E_FLOAT && t->size == 4) { float f; uint32_t b32 = (uint32_t)bits; memcpy(&f, &b32, 4); st.back() = Sv::real(f, 4); }
+                else if (t && t->enc == E_FLOAT && t->size == 8) { double d; memcpy(&d, &bits, 8); st.back() = Sv::real(d, 8); }
+                else st.back() = convert(Sv((int64_t)bits), t);
+                break;
+            }
             case 0x20: if (!st.empty()) st.back() = ~st.back(); break;
             case 0x23: if (!st.empty()) st.back() += (int64_t)c.uleb(); else st.push_back((int64_t)c.uleb()); break; // plus_uconst
             case 0x90: reg = (int)c.uleb(); break;                                              // regx
@@ -1013,16 +1166,16 @@ private:
                 p.size = n;
                 if (reg >= 0) { p.kind = Piece::REG; p.addr = (uint32_t)reg; }
                 else if (!st.empty()) {
-                    if (stack_value) { p.kind = Piece::VALUE; p.value = (uint64_t)st.back(); }
-                    else { p.kind = Piece::MEM; p.addr = (uint32_t)st.back() & 0xFFFF; if (st.back() >= 0x800000) p.addr = (uint32_t)(st.back() - 0x800000); }
+                    if (stack_value) { p.kind = Piece::VALUE; p.value = st.back().bits(); }
+                    else { p.kind = Piece::MEM; p.addr = m.data_addr(st.back()); }
                 } else p.kind = Piece::NONE;                                                    // optimized-out part
                 L.pieces.push_back(p);
                 reg = -1; st.clear(); stack_value = false;
                 break;
             }
-            case 0x94: { int n = c.u8(); if (!st.empty()) { uint32_t a = (uint32_t)st.back(); uint64_t v = 0; for (int k = 0; k < n && k < 8; k++) v |= (uint64_t)m.byte(a + k) << (8 * k); st.back() = (int64_t)v; } break; } // deref_size
+            case 0x94: { int n = c.u8(); if (!st.empty()) { uint32_t a = m.data_addr(st.back()); uint64_t v = 0; for (int k = 0; k < n && k < 8; k++) v |= (uint64_t)m.byte(a + k) << (8 * k); st.back() = (int64_t)v; } break; } // deref_size
             case 0x96: break;                                                                   // nop
-            case 0x9c: err = "call frame CFA unsupported"; L.pieces.clear(); return L;
+            case 0x9c: if (!m.have_cfa) { err = "no call frame information"; L.pieces.clear(); return L; } st.push_back(m.cfa); break; // call_frame_cfa
             case 0x9e: {                                                                         // implicit_value
                 uint32_t n = (uint32_t)c.uleb();
                 Piece p; p.kind = Piece::VALUE; p.size = n;
@@ -1044,8 +1197,8 @@ private:
         Piece p;
         if (reg >= 0) { p.kind = Piece::REG; p.addr = (uint32_t)reg; }
         else if (!st.empty()) {
-            if (stack_value) { p.kind = Piece::VALUE; p.value = (uint64_t)st.back(); }
-            else { p.kind = Piece::MEM; int64_t a = st.back(); p.addr = (uint32_t)(a >= 0x800000 ? a - 0x800000 : a & 0xFFFF); }
+            if (stack_value) { p.kind = Piece::VALUE; p.value = st.back().bits(); }
+            else { p.kind = Piece::MEM; p.addr = m.data_addr(st.back()); }
         } else { err = "optimized out"; return L; }
         L.pieces.push_back(p);
         return L;
@@ -1106,6 +1259,138 @@ private:
     }
     std::map<int, int> rows_cache;
 
+};
+
+// ------------------------------------------------------------ call frames --
+// The canonical frame address (CFA) at a code address, from .debug_frame (DWARF 2..4 call frame information):
+// the value SP had at the call. gcc for ARM gives local variables the frame base DW_OP_call_frame_cfa, so the
+// variable viewer needs it. Only the CFA rule is tracked (register + offset); the other registers' rules are
+// read and skipped. A frame whose CFA is an expression has no answer.
+class Frames {
+public:
+    void clear() { fdes.clear(); cies.clear(); }
+    bool empty() const { return fdes.empty(); }
+
+    void load(Section sec) {
+        clear();
+        Cursor c = {sec.data, sec.data + sec.size};
+        while (c.end - c.p >= 4) {
+            const uint8_t *start = c.p;
+            uint32_t len = c.u32();
+            if (len == 0 || len == 0xFFFFFFFFu || len > (uint32_t)(c.end - c.p)) break;   // (64-bit DWARF: not used here)
+            const uint8_t *next = c.p + len;
+            Cursor e = {c.p, next};
+            uint32_t id = e.u32();
+            if (id == CIE_ID) {
+                Cie ci;
+                int ver = e.u8();
+                std::string aug = e.cstr();
+                if (ver >= 4) { e.u8(); e.u8(); }                    // address size, segment selector size
+                ci.code_align = (uint32_t)e.uleb();
+                ci.data_align = e.sleb();
+                if (ver == 1) e.u8(); else e.uleb();                 // return address register
+                ci.ok = aug.empty();                                  // .debug_frame CIEs carry no augmentation
+                ci.ins = e.p;
+                ci.ins_end = next;
+                cies[(uint32_t)(start - sec.data)] = ci;
+            } else {
+                Fde f;
+                f.cie = id;
+                f.lo = e.u32();
+                f.hi = f.lo + e.u32();
+                f.ins = e.p;
+                f.ins_end = next;
+                fdes.push_back(f);
+            }
+            c.p = next;
+        }
+    }
+
+    // the CFA for the machine's PC and registers
+    bool cfa(const Machine &m, uint32_t &out) const {
+        for (size_t i = 0; i < fdes.size(); i++) {
+            const Fde &f = fdes[i];
+            if (m.pc < f.lo || m.pc >= f.hi) continue;
+            std::map<uint32_t, Cie>::const_iterator ci = cies.find(f.cie);
+            if (ci == cies.end() || !ci->second.ok) return false;
+            Rule r;
+            std::vector<Rule> saved;
+            uint32_t loc = f.lo;
+            if (!run(ci->second, ci->second.ins, ci->second.ins_end, m.pc, loc, r, saved)) return false;
+            if (!run(ci->second, f.ins, f.ins_end, m.pc, loc, r, saved)) return false;
+            if (!r.valid) return false;
+            out = (uint32_t)(m.regval(r.reg) + r.off);
+            return true;
+        }
+        return false;
+    }
+
+private:
+    static const uint32_t CIE_ID = 0xFFFFFFFFu;
+    struct Cie {
+        uint32_t code_align = 1;
+        int64_t data_align = 1;
+        bool ok = false;
+        const uint8_t *ins = 0, *ins_end = 0;
+    };
+    struct Fde {
+        uint32_t cie, lo, hi;
+        const uint8_t *ins, *ins_end;
+    };
+    struct Rule {
+        bool valid = false;
+        int reg = 0;
+        int64_t off = 0;
+    };
+    std::map<uint32_t, Cie> cies;   // by section offset
+    std::vector<Fde> fdes;
+
+    // runs instructions until the location passes pc; false on what cannot be followed
+    static bool run(const Cie &ci, const uint8_t *p, const uint8_t *end, uint32_t pc, uint32_t &loc, Rule &r,
+                    std::vector<Rule> &saved) {
+        Cursor c = {p, end};
+        while (c.p < c.end) {
+            uint8_t op = c.u8(), hi = op & 0xC0, lo = op & 0x3F;
+            uint32_t adv = 0;
+            if (hi == 0x40) adv = lo;                                // DW_CFA_advance_loc
+            else if (hi == 0x80) { c.uleb(); continue; }             // DW_CFA_offset
+            else if (hi == 0xC0) continue;                           // DW_CFA_restore
+            else switch (op) {
+            case 0x00: continue;                                     // nop
+            case 0x01: {                                             // set_loc
+                uint32_t a = c.u32();
+                if (a > pc) return true;
+                loc = a;
+                continue;
+            }
+            case 0x02: adv = c.u8(); break;                          // advance_loc1
+            case 0x03: adv = c.u16(); break;                         // advance_loc2
+            case 0x04: adv = c.u32(); break;                         // advance_loc4
+            case 0x05: c.uleb(); c.uleb(); continue;                 // offset_extended
+            case 0x06: case 0x07: case 0x08: c.uleb(); continue;     // restore_extended, undefined, same_value
+            case 0x09: c.uleb(); c.uleb(); continue;                 // register
+            case 0x0A: saved.push_back(r); continue;                 // remember_state
+            case 0x0B: if (!saved.empty()) { r = saved.back(); saved.pop_back(); } continue; // restore_state
+            case 0x0C: r.valid = true; r.reg = (int)c.uleb(); r.off = (int64_t)c.uleb(); continue; // def_cfa
+            case 0x0D: r.reg = (int)c.uleb(); continue;              // def_cfa_register
+            case 0x0E: r.off = (int64_t)c.uleb(); continue;          // def_cfa_offset
+            case 0x0F: return false;                                 // def_cfa_expression
+            case 0x10: case 0x16: c.uleb(); c.skip(c.uleb()); continue; // expression, val_expression
+            case 0x11: c.uleb(); c.sleb(); continue;                 // offset_extended_sf
+            case 0x12: r.valid = true; r.reg = (int)c.uleb(); r.off = c.sleb() * ci.data_align; continue; // def_cfa_sf
+            case 0x13: r.off = c.sleb() * ci.data_align; continue;   // def_cfa_offset_sf
+            case 0x14: c.uleb(); c.uleb(); continue;                 // val_offset
+            case 0x15: c.uleb(); c.sleb(); continue;                 // val_offset_sf
+            case 0x2E: c.uleb(); continue;                           // GNU_args_size
+            case 0x2F: c.uleb(); c.uleb(); continue;                 // GNU_negative_offset_extended
+            default: return false;
+            }
+            uint64_t nl = (uint64_t)loc + (uint64_t)adv * ci.code_align;
+            if (nl > pc) return true;
+            loc = (uint32_t)nl;
+        }
+        return true;
+    }
 };
 
 }  // namespace dwarf

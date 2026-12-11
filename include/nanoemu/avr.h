@@ -1,57 +1,28 @@
-// nanoemu - the emulated Arduino Nano: constants, the ATmega328P (class
-// Nano), the ELF / DWARF debug information (class DebugInfo) and the
-// disassembler.  No user interface here: src/debugger.h draws it with
-// Graphicx, nanoemu.cpp runs it.  Header-only, included by one
-// translation unit per program (nanoemu.cpp, tests/test_nanoemu.cpp).
-#ifndef NANOEMU_EMU_H
-#define NANOEMU_EMU_H
+// nanoemu - the AVR core: the ATmega328P (Arduino Nano), ATmega2560 (Arduino Mega) and ATtiny2313 as one
+// class Avr. Everything a chip differs in is a McuConfig; nothing is global, so several can run at once.
+// The full instruction set (AVRe+), Timer0..5, USART0 (bit-accurate TX), ADC, GPIO with pull-ups, external and
+// pin-change interrupts, EEPROM, watchdog, SPI / TWI stubs, sleep.
+// SPDX-License-Identifier: MIT
+#ifndef NANOEMU_AVR_H
+#define NANOEMU_AVR_H
 
-#define _XOPEN_SOURCE_EXTENDED 1
-#define _DARWIN_C_SOURCE 1
-#define _DEFAULT_SOURCE 1
+#include "nanoemu/boards.h"
+#include "nanoemu/machine.h"
+#include "nanoemu/util.h"
 
-#include <cctype>
-#include <cerrno>
-#include <cmath>
+#include <algorithm>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
-#include <algorithm>
-#include <deque>
-#include <map>
 #include <string>
 #include <vector>
 
-#include <fcntl.h>
-#include <termios.h>
-#include <time.h>
-#include <poll.h>
-#include <signal.h>
-#include <unistd.h>
-#ifdef __APPLE__
-#include <util.h>
-#else
-#include <pty.h>
-#endif
-#include <cxxabi.h>
-#include <sys/stat.h>
+namespace nanoemu {
 
-#include "dwarf.h"
-
-// ============================================================================
-//  Constants & helpers
-// ============================================================================
-
-static double F_CPU = 16000000.0; // --freq
 
 enum McuType { MCU_ATMEGA328P = 0, MCU_ATTINY2313, MCU_ATMEGA2560 };
-
-static const int MAX_PINS = 70;  // the Mega's D0..D53 + A0..A15
 static const int MAX_PORTS = 11; // the Mega's A..L
-// pin-toggle history per pin (a power of two): 128K edges, 32K on the Mega (70 pins)
-static uint32_t PLOG = 1u << 17;
 
 // What differs between the supported chips (data-space addresses)
 struct McuConfig {
@@ -96,60 +67,7 @@ enum IoReg {
     UCSR0A = 0xC0, UCSR0B, UCSR0C, UBRR0L = 0xC4, UBRR0H, UDR0
 };
 
-static inline double mono() {
-    timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return ts.tv_sec + ts.tv_nsec * 1e-9;
-}
-
-static inline std::string strf(const char *fmt, ...) {
-    char b[1024];
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(b, sizeof b, fmt, ap);
-    va_end(ap);
-    return b;
-}
-
-static inline std::string fmt_time(double s) {
-    double a = fabs(s);
-    if (a >= 0.9995) return strf("%.3gs", s); // (0.9995 ms rounds to "1ms", not "1e+03us")
-    if (a >= 0.9995e-3) return strf("%.3gms", s * 1e3);
-    return strf("%.3gus", s * 1e6);
-}
-
-static const char *IRQ_NAMES_328P[26] = {
-    "RESET", "INT0", "INT1", "PCINT0", "PCINT1", "PCINT2", "WDT",
-    "TIMER2_COMPA", "TIMER2_COMPB", "TIMER2_OVF", "TIMER1_CAPT",
-    "TIMER1_COMPA", "TIMER1_COMPB", "TIMER1_OVF", "TIMER0_COMPA",
-    "TIMER0_COMPB", "TIMER0_OVF", "SPI_STC", "USART_RX", "USART_UDRE",
-    "USART_TX", "ADC", "EE_READY", "ANALOG_COMP", "TWI", "SPM_READY"};
-
-static const char *IRQ_NAMES_2313[19] = {
-    "RESET", "INT0", "INT1", "TIMER1_CAPT", "TIMER1_COMPA", "TIMER1_OVF",
-    "TIMER0_OVF", "USART_RX", "USART_UDRE", "USART_TX", "ANALOG_COMP",
-    "PCINT", "TIMER1_COMPB", "TIMER0_COMPA", "TIMER0_COMPB", "USI_START",
-    "USI_OVERFLOW", "EE_READY", "WDT_OVERFLOW"};
-
-static const char *PIN_NAME_328P[20] = {
-    "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9",
-    "D10", "D11", "D12", "D13", "A0", "A1", "A2", "A3", "A4", "A5"};
-
-static const char *IRQ_NAMES_2560[57] = {
-    "RESET", "INT0", "INT1", "INT2", "INT3", "INT4", "INT5", "INT6", "INT7", "PCINT0", "PCINT1", "PCINT2", "WDT",
-    "TIMER2_COMPA", "TIMER2_COMPB", "TIMER2_OVF", "TIMER1_CAPT", "TIMER1_COMPA", "TIMER1_COMPB", "TIMER1_COMPC",
-    "TIMER1_OVF", "TIMER0_COMPA", "TIMER0_COMPB", "TIMER0_OVF", "SPI_STC", "USART0_RX", "USART0_UDRE", "USART0_TX",
-    "ANALOG_COMP", "ADC", "EE_READY", "TIMER3_CAPT", "TIMER3_COMPA", "TIMER3_COMPB", "TIMER3_COMPC", "TIMER3_OVF",
-    "USART1_RX", "USART1_UDRE", "USART1_TX", "TWI", "SPM_READY", "TIMER4_CAPT", "TIMER4_COMPA", "TIMER4_COMPB",
-    "TIMER4_COMPC", "TIMER4_OVF", "TIMER5_CAPT", "TIMER5_COMPA", "TIMER5_COMPB", "TIMER5_COMPC", "TIMER5_OVF",
-    "USART2_RX", "USART2_UDRE", "USART2_TX", "USART3_RX", "USART3_UDRE", "USART3_TX"};
-
 // Arduino Mega 2560: D0..D53, then A0..A15 (D54..D69). Port index: A=0 B=1 C=2 D=3 E=4 F=5 G=6 H=7 J=8 K=9 L=10
-static const char *PIN_NAME_2560[70] = {
-    "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10", "D11", "D12", "D13", "D14", "D15", "D16", "D17",
-    "D18", "D19", "D20", "D21", "D22", "D23", "D24", "D25", "D26", "D27", "D28", "D29", "D30", "D31", "D32", "D33", "D34",
-    "D35", "D36", "D37", "D38", "D39", "D40", "D41", "D42", "D43", "D44", "D45", "D46", "D47", "D48", "D49", "D50", "D51",
-    "D52", "D53", "A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "A10", "A11", "A12", "A13", "A14", "A15"};
 static const int8_t PIN_MAP_2560[70][2] = {
     {4, 0}, {4, 1}, {4, 4}, {4, 5}, {6, 5}, {4, 3}, {7, 3}, {7, 4}, {7, 5}, {7, 6},          // D0..D9
     {1, 4}, {1, 5}, {1, 6}, {1, 7}, {8, 1}, {8, 0}, {7, 1}, {7, 0}, {3, 3}, {3, 2},          // D10..D19
@@ -159,11 +77,6 @@ static const int8_t PIN_MAP_2560[70][2] = {
     {1, 3}, {1, 2}, {1, 1}, {1, 0},                                                          // D50..D53
     {5, 0}, {5, 1}, {5, 2}, {5, 3}, {5, 4}, {5, 5}, {5, 6}, {5, 7},                          // A0..A7: PF0..7
     {9, 0}, {9, 1}, {9, 2}, {9, 3}, {9, 4}, {9, 5}, {9, 6}, {9, 7}};                         // A8..A15: PK0..7
-
-static const char *PIN_NAME_2313[18] = {
-    "D0", "D1", "D2", "D3", "D4", "D5", "D6",
-    "D7", "D8", "D9", "D10", "D11", "D12", "D13", "D14",
-    "D15", "D16", "D17"};
 
 // The ATtiny2313A runs on the ATtiny2313 model: the extra PCINT vectors of the A are not emulated
 // (indexed by McuType)
@@ -182,83 +95,46 @@ static const McuConfig MCU_CONFIGS[3] = {
      0xC0, 0xC1, 0xC2, 0xC4, 0xC5, 0x3F, 0x40, 0x41, 0x42, 0x60, 0x54, 11, 4, 54, 16, true, PIN_MAP_2560},
 };
 
-// Memory sizes: the chip's own; --flash / --ram enlarge them for tests (set before Nano is built)
-static const McuConfig *mcu = &MCU_CONFIGS[0];
-static int FLASH_WORDS = 16384;
-static uint32_t PC_MASK = 0x3FFF;
-static int SRAM_START = 0x0100;
-static int RAM_END = 0x0900;
-static int RAM_END_DEFAULT = 0x0900; // the stack top the firmware's startup code sets (RAMEND + 1)
-static int BOOT_BYTES = 2048;
-
-static inline void set_mcu(McuType type) {
-    mcu = &MCU_CONFIGS[(int)type];
-    FLASH_WORDS = mcu->flash_words;
-    PC_MASK = mcu->pc_mask;
-    SRAM_START = mcu->ram_start;
-    RAM_END = RAM_END_DEFAULT = mcu->ram_end;
-    BOOT_BYTES = mcu->boot_bytes;
-    PLOG = type == MCU_ATMEGA2560 ? 1u << 15 : 1u << 17;
-}
-
-static inline int find_mcu(std::string l) {
-    for (size_t i = 0; i < l.size(); i++) l[i] = tolower((unsigned char)l[i]);
-    if (l == "atmega328p" || l == "nano") return MCU_ATMEGA328P;
-    if (l == "attiny2313" || l == "attiny2313a" || l == "tiny") return MCU_ATTINY2313;
-    if (l == "atmega2560" || l == "mega" || l == "mega2560") return MCU_ATMEGA2560;
-    return -1;
-}
-
-// The MCU an .elf was built for, from the machine field of e_flags: avr25 (ATtiny2313 and kin), avr6 (ATmega2560);
-// else -1
-static inline int elf_mcu(const std::string &path) {
-    uint8_t h[40];
-    FILE *f = fopen(path.c_str(), "rb");
-    if (!f) return -1;
-    size_t n = fread(h, 1, sizeof h, f);
-    fclose(f);
-    if (n < sizeof h || h[0] != 0x7F || h[1] != 'E' || h[2] != 'L' || h[3] != 'F') return -1;
-    int arch = h[36] & 0x7F;
-    return arch == 25 ? MCU_ATTINY2313 : arch == 6 ? MCU_ATMEGA2560 : arch == 5 ? MCU_ATMEGA328P : -1;
-}
-
-// Pin <-> port mapping (port index: 0=B, 1=C, 2=D on the Nano; 0=B, 1=A, 2=D on the ATtiny2313,
-// whose pins 0..6 are PD0..PD6, 7..14 PB0..PB7, 15..17 PA0..PA2)
-static inline int pin_port(int i) {
-    if (mcu->pin_map) return mcu->pin_map[i][0];
-    if (mcu->type == MCU_ATMEGA328P) return i < 8 ? 2 : i < 14 ? 0 : 1;
-    return i < 7 ? 2 : i < 15 ? 0 : 1;
-}
-static inline int pin_bit(int i) {
-    if (mcu->pin_map) return mcu->pin_map[i][1];
-    if (mcu->type == MCU_ATMEGA328P) return i < 8 ? i : i < 14 ? i - 8 : i - 14;
-    return i < 7 ? i : i < 15 ? i - 7 : i - 15;
-}
-static inline int port_pin(int p, int b) {
-    if (mcu->pin_map) {
-        for (int i = 0; i < mcu->npins; i++)
-            if (mcu->pin_map[i][0] == p && mcu->pin_map[i][1] == b) return i;
-        return -1;
-    }
-    if (mcu->type == MCU_ATMEGA328P) {
-        if (p == 2) return b;
-        if (b >= 6) return -1;
-        return p == 0 ? 8 + b : 14 + b;
-    }
-    if (p == 2) return b <= 6 ? b : -1;
-    if (p == 0) return 7 + b;
-    return b <= 2 ? 15 + b : -1;
-}
-
-static inline int A_DDR(int p) { return mcu->a_ddr[p]; }
-static inline int A_PORT(int p) { return mcu->a_port[p]; }
-
-// ============================================================================
 //  The microcontroller
 // ============================================================================
 
-class Nano {
+class Avr : public Machine {
 public:
+    const McuConfig *mcu;
+    int flash_words;
+    uint32_t pc_mask;
+    uint32_t ram_end_default;          // the stack top the firmware's startup code sets (RAMEND + 1)
+
+    // Pin <-> port mapping (port index: 0=B, 1=C, 2=D on the Nano; 0=B, 1=A, 2=D on the ATtiny2313,
+    // whose pins 0..6 are PD0..PD6, 7..14 PB0..PB7, 15..17 PA0..PA2)
+    int pin_port(int i) const {
+        if (mcu->pin_map) return mcu->pin_map[i][0];
+        if (mcu->type == MCU_ATMEGA328P) return i < 8 ? 2 : i < 14 ? 0 : 1;
+        return i < 7 ? 2 : i < 15 ? 0 : 1;
+    }
+    int pin_bit(int i) const {
+        if (mcu->pin_map) return mcu->pin_map[i][1];
+        if (mcu->type == MCU_ATMEGA328P) return i < 8 ? i : i < 14 ? i - 8 : i - 14;
+        return i < 7 ? i : i < 15 ? i - 7 : i - 15;
+    }
+    int port_pin(int p, int b) const {
+        if (mcu->pin_map) {
+            for (int i = 0; i < mcu->npins; i++)
+                if (mcu->pin_map[i][0] == p && mcu->pin_map[i][1] == b) return i;
+            return -1;
+        }
+        if (mcu->type == MCU_ATMEGA328P) {
+            if (p == 2) return b;
+            if (b >= 6) return -1;
+            return p == 0 ? 8 + b : 14 + b;
+        }
+        if (p == 2) return b <= 6 ? b : -1;
+        if (p == 0) return 7 + b;
+        return b <= 2 ? 15 + b : -1;
+    }
+    int A_DDR(int p) const { return mcu->a_ddr[p]; }
+    int A_PORT(int p) const { return mcu->a_port[p]; }
+
     // ---- core state ----
     std::vector<uint16_t> flash;
     std::vector<uint8_t> ram;
@@ -266,19 +142,10 @@ public:
     uint16_t min_sp = 0xFFFF;      // lowest stack pointer seen since reset (stack peak)
     uint8_t eeprom[4096];
     uint32_t pc = 0;
-    uint64_t cycles = 0, instrs = 0;
     bool sleeping = false, irq_inhibit = false;
-    bool paused = false;
-    std::string event;   // set when execution stops on its own
 
-    std::vector<uint8_t> bpw; // breakpoint flag per flash word
-    // Watches (the variable viewer and the scope's variable channels): a write to an SRAM byte marked in
-    // wmark calls on_watch(watch_ctx, address) after the byte is stored.
+    // Watches: a write to an SRAM byte marked in wmark calls on_watch(watch_ctx, address) after it is stored.
     std::vector<uint8_t> wmark;
-    void (*on_watch)(void *ctx, uint16_t addr) = 0;
-    void *watch_ctx = 0;
-    const uint8_t *user_map = 0;  // per flash word: 1 when its source is user code (set by the UI)
-    int last_user_pc = -1;        // last word address executed in user code
     uint64_t irq_count[57] = {0};
     int last_irq = 0;
 
@@ -286,10 +153,6 @@ public:
     uint8_t lv[MAX_PORTS] = {0};       // level on the wire per port
     uint8_t ovr_mask[MAX_PORTS] = {0}; // peripheral-driven bits
     uint8_t ovr_val[MAX_PORTS] = {0};
-    int8_t ext[MAX_PINS];               // external drive: -1 float, 0, 1
-    uint16_t adcv[16] = {512, 256, 768, 1023, 0, 100, 600, 900, 512, 256, 768, 1023, 0, 100, 600, 900};
-    std::vector<uint64_t> plog[MAX_PINS]; // (cycle<<1)|level, ring
-    uint64_t pcount[MAX_PINS] = {0};
 
     // ---- timers ----
     enum { K_NORMAL, K_CTC, K_FAST, K_PC };
@@ -317,8 +180,6 @@ public:
         int32_t cnt = 0;
         uint64_t rxnext = 0, txn = 0, rxn = 0;
     } us;
-    std::deque<uint8_t> rxq;
-    std::string txout; // bytes emitted since the UI last drained it
 
     // ---- misc peripherals ----
     int32_t adc_cnt = 0;
@@ -328,7 +189,12 @@ public:
     uint32_t ee_writes = 0;
     uint64_t wdt_cnt = 0;
 
-    Nano() {
+    Avr(Board bd, const Options &o) : Machine(BOARDS[bd], o) {
+        mcu = &MCU_CONFIGS[bd == BOARD_TINY2313 ? MCU_ATTINY2313 : bd == BOARD_MEGA ? MCU_ATMEGA2560 : MCU_ATMEGA328P];
+        flash_words = (int)(flash_size / 2);
+        pc_mask = (uint32_t)flash_words - 1;
+        ram_end_default = (uint32_t)mcu->ram_end;
+        init_logs();
         static const uint16_t div01[8] = {0, 1, 8, 64, 256, 1024, 0, 0};
         static const uint16_t div2[8] = {0, 1, 8, 32, 64, 128, 256, 1024};
         if (mcu->type == MCU_ATMEGA328P) {
@@ -351,13 +217,11 @@ public:
             Timer t1 = {"T1", true, 0x4F, 0x4E, 0x4C, 0x4A, 0x48, 0x59, 0x58, 0, 3, 0, 4, div01, 0, 1, 0, 0x40, 0x20, 0x80, 0x44};
             tm[0] = t0; tm[1] = t1;
         }
-        flash.assign(FLASH_WORDS, 0xFFFF);
-        ram.assign(RAM_END, 0);
-        touched.assign(RAM_END, 0);
-        wmark.assign(RAM_END, 0);
+        flash.assign(flash_words, 0xFFFF);
+        ram.assign(ram_end, 0);
+        touched.assign(ram_end, 0);
+        wmark.assign(ram_end, 0);
         memset(eeprom, 0xFF, sizeof eeprom);
-        for (int i = 0; i < MAX_PINS; i++) { ext[i] = -1; plog[i].resize(PLOG); }
-        bpw.assign(FLASH_WORDS, 0);
         reset(0x01, true);
     }
 
@@ -365,8 +229,8 @@ public:
     void reset(uint8_t mcusr, bool hard) {
         std::fill(ram.begin(), ram.end(), 0);
         std::fill(touched.begin(), touched.end(), 0);
-        ram[SPL] = (RAM_END - 1) & 0xFF; if (mcu->has_sph) ram[SPH] = (RAM_END - 1) >> 8;
-        min_sp = RAM_END - 1;
+        ram[SPL] = (ram_end - 1) & 0xFF; if (mcu->has_sph) ram[SPH] = (ram_end - 1) >> 8;
+        min_sp = ram_end - 1;
         ram[mcu->ucsra] = 0x20; ram[mcu->ucsrc] = 0x06;
         if (mcu->type != MCU_ATTINY2313) ram[TWSR] = 0xF8;
         ram[mcu->mcusr] = mcusr;
@@ -389,81 +253,12 @@ public:
         pins_changed();
     }
 
-    // ---------------------------------------------------------- firmware load
-    bool load(const std::string &path, std::string &err, int &size) {
-        FILE *f = fopen(path.c_str(), "rb");
-        if (!f) { err = strf("cannot open %s: %s", path.c_str(), strerror(errno)); return false; }
-        std::vector<uint8_t> buf;
-        uint8_t tmp[65536];
-        size_t n;
-        while ((n = fread(tmp, 1, sizeof tmp, f)) > 0) buf.insert(buf.end(), tmp, tmp + n);
-        fclose(f);
-        std::vector<uint8_t> img(FLASH_WORDS * 2, 0xFF);
-        int top = 0;
-        std::string ext;
-        size_t dot = path.rfind('.');
-        if (dot != std::string::npos) ext = path.substr(dot);
-        for (size_t i = 0; i < ext.size(); i++) ext[i] = tolower(ext[i]);
-
-        if (buf.size() > 52 && buf[0] == 0x7F && buf[1] == 'E' && buf[2] == 'L' && buf[3] == 'F') {
-            auto u16 = [&](size_t o) { return (uint32_t)buf[o] | (uint32_t)buf[o + 1] << 8; };
-            auto u32 = [&](size_t o) { return u16(o) | u16(o + 2) << 16; };
-            uint32_t phoff = u32(28), phes = u16(42), phn = u16(44);
-            for (uint32_t i = 0; i < phn; i++) {
-                size_t ph = phoff + i * phes;
-                if (ph + 32 > buf.size()) break;
-                if (u32(ph) != 1) continue; // PT_LOAD
-                uint32_t off = u32(ph + 4), paddr = u32(ph + 12), fsz = u32(ph + 16);
-                if (paddr >= 0x800000) continue;
-                for (uint32_t k = 0; k < fsz && off + k < buf.size(); k++)
-                    if (paddr + k < img.size()) { img[paddr + k] = buf[off + k]; top = std::max(top, (int)(paddr + k + 1)); }
-            }
-        } else if (ext == ".hex" || (!buf.empty() && buf[0] == ':')) {
-            std::string s(buf.begin(), buf.end());
-            uint32_t base = 0;
-            size_t p = 0;
-            int line = 0;
-            while ((p = s.find(':', p)) != std::string::npos) {
-                line++;
-                auto hx = [&](size_t o) -> int {
-                    if (o + 2 > s.size() || !isxdigit(s[o]) || !isxdigit(s[o + 1])) return -1;
-                    return (int)strtol(s.substr(o, 2).c_str(), 0, 16);
-                };
-                int cnt = hx(p + 1), ah = hx(p + 3), al = hx(p + 5), ty = hx(p + 7);
-                if (cnt < 0 || ah < 0 || al < 0 || ty < 0) { err = strf("bad HEX record at line %d", line); return false; }
-                int sum = cnt + ah + al + ty;
-                std::vector<uint8_t> d;
-                for (int i = 0; i < cnt; i++) { int v = hx(p + 9 + 2 * i); if (v < 0) { err = strf("bad HEX data at line %d", line); return false; } d.push_back(v); sum += v; }
-                int ck = hx(p + 9 + 2 * cnt);
-                if (ck < 0 || ((sum + ck) & 0xFF)) { err = strf("HEX checksum error at line %d", line); return false; }
-                uint32_t addr = (ah << 8) | al;
-                if (ty == 0) {
-                    for (int i = 0; i < cnt; i++) {
-                        uint32_t a = base + addr + i;
-                        if (a < img.size()) { img[a] = d[i]; top = std::max(top, (int)a + 1); }
-                    }
-                } else if (ty == 1) break;
-                else if (ty == 2 && cnt == 2) base = ((d[0] << 8) | d[1]) << 4;
-                else if (ty == 4 && cnt == 2) base = ((d[0] << 8) | d[1]) << 16;
-                p += 11 + 2 * cnt;
-            }
-        } else {
-            if (buf.size() > img.size()) { err = strf("image too large (%zu > %d bytes)", buf.size(), FLASH_WORDS * 2); return false; }
-            std::copy(buf.begin(), buf.end(), img.begin());
-            top = (int)buf.size();
-        }
-        if (top == 0) { err = "firmware is empty"; return false; }
-        for (int i = 0; i < FLASH_WORDS; i++) flash[i] = img[2 * i] | (img[2 * i + 1] << 8);
-        size = top;
-        return true;
+    // ---------------------------------------------------------- firmware
+    void set_flash(const std::vector<uint8_t> &img) override {
+        for (int i = 0; i < flash_words; i++) flash[i] = (uint16_t)(img[2 * i] | (img[2 * i + 1] << 8));
     }
 
     // ================================================================== pins
-    void plog_push(int i, int level) {
-        plog[i][pcount[i] % PLOG] = (cycles << 1) | (uint64_t)level;
-        pcount[i]++;
-    }
-
     uint8_t port_level(int p) const {
         uint8_t ddr = ram[A_DDR(p)], port = ram[A_PORT(p)];
         uint8_t outm = ddr, outv = (port & ~ovr_mask[p]) | (ovr_val[p] & ovr_mask[p]);
@@ -479,7 +274,7 @@ public:
         return (outv & outm) | (inv & ~outm);
     }
 
-    void pins_changed() {
+    void pins_changed() override {
         static const uint8_t msk[3] = {PCMSK0, PCMSK1, PCMSK2};
         bool tiny = mcu->type == MCU_ATTINY2313; // PCMSK 0x40 (port B), GIMSK 0x5B, EIFR 0x5A; ISC bits in MCUCR
         bool mega = mcu->type == MCU_ATMEGA2560;
@@ -488,7 +283,7 @@ public:
             if (!ch) continue;
             lv[p] = n;
             for (int b = 0; b < 8; b++)
-                if (ch & (1 << b)) { int i = port_pin(p, b); if (i >= 0) plog_push(i, (n >> b) & 1); }
+                if (ch & (1 << b)) { int i = port_pin(p, b); if (i >= 0) plog_push(i, (n >> b) & 1, cycles); }
             if (mega) { mega_pin_irqs(p, n, ch); continue; }
             if (tiny) { if (p == 0 && (ch & ram[0x40]) && (ram[0x5B] & 0x20)) ram[0x5A] |= 0x20; }
             else if ((ch & ram[msk[p]]) && (ram[PCICR] & (1 << p))) ram[PCIFR] |= 1 << p;
@@ -521,8 +316,6 @@ public:
             if (isc == 1 || (isc == 2 && !rising) || (isc == 3 && rising)) ram[EIFR] |= 1 << irq;
         }
     }
-
-    int level(int pin) const { return (lv[pin_port(pin)] >> pin_bit(pin)) & 1; }
 
     // ================================================================ timers
     void timer_mode(const Timer &t, int &kind, uint16_t &top, bool &toc) const {
@@ -630,7 +423,7 @@ public:
         int ubrr = ((ram[mcu->ubrrh] & 0xF) << 8) | ram[mcu->ubrrl];
         return (ram[mcu->ucsra] & 2 ? 8 : 16) * (ubrr + 1);
     }
-    double baud() const { return F_CPU / uart_bitcyc(); }
+    double baud() const { return f_cpu / uart_bitcyc(); }
     void tx_line(int l) {
         int u = mcu->uart_port;
         uint8_t o = ovr_val[u];
@@ -719,7 +512,7 @@ public:
             int mode = (n >> 4) & 3;
             eeprom[a] = mode == 0 ? ram[mcu->eedr] : mode == 1 ? 0xFF : (eeprom[a] & ram[mcu->eedr]);
             n = (n | 0x02) & ~0x04;
-            ee_busy = (int32_t)(F_CPU * 0.0034); // 3.4 ms
+            ee_busy = (int32_t)(f_cpu * 0.0034); // 3.4 ms
             ee_writes++;
         }
         if (v & 0x01) ram[mcu->eedr] = eeprom[a];
@@ -740,7 +533,7 @@ public:
     }
 
     // ============================================================ io access
-    static bool w1c(uint16_t a) {
+    bool w1c(uint16_t a) const {
         if (mcu->type == MCU_ATMEGA2560 && ((a >= 0x38 && a <= 0x3A) || a == 0x20 || a == 0x2C || a == 0x2F || a == 0x32 ||
                                            a == 0x100 || a == 0x103 || a == 0x106 || a == 0x109)) return true;
         if (mcu->type == MCU_ATTINY2313) return a == 0x36 || a == 0x39 || a == 0x30 || a == 0x58 || a == 0x5A;
@@ -857,17 +650,17 @@ public:
     }
 
     inline uint8_t rd(uint16_t a) {
-        if (a < 0x20 || (a >= SRAM_START && a < RAM_END)) return ram[a];
-        if (a < SRAM_START) return io_read(a);
+        if (a < 0x20 || (a >= ram_start && a < ram_end)) return ram[a];
+        if (a < ram_start) return io_read(a);
         return 0;
     }
     inline void wr(uint16_t a, uint8_t v) {
         if (a < 0x20) ram[a] = v;
-        else if (a >= SRAM_START && a < RAM_END) {
+        else if (a >= ram_start && a < ram_end) {
             ram[a] = v;
             touched[a] = 1;
             if (wmark[a] && on_watch) on_watch(watch_ctx, a);
-        } else if (a < SRAM_START) io_write(a, v);
+        } else if (a < ram_start) io_write(a, v);
     }
 
     // ============================================================ cpu helpers
@@ -878,8 +671,8 @@ public:
     // that becomes the real top so the stack and malloc() can use the extra RAM
     void sp_written() {
         uint16_t s = sp();
-        if (RAM_END > RAM_END_DEFAULT && s == RAM_END_DEFAULT - 1) { s = RAM_END - 1; ram[SPL] = s & 0xFF; ram[SPH] = s >> 8; }
-        if (s < min_sp && s >= SRAM_START) min_sp = s;
+        if (ram_end > ram_end_default && s == ram_end_default - 1) { s = ram_end - 1; ram[SPL] = s & 0xFF; ram[SPH] = s >> 8; }
+        if (s < min_sp && s >= ram_start) min_sp = s;
     }
     void push8(uint8_t v) { uint16_t s = sp(); wr(s, v); set_sp(s - 1); }
     uint8_t pop8() { uint16_t s = sp() + 1; set_sp(s); return rd(s); }
@@ -897,7 +690,7 @@ public:
     void set_zx(uint32_t z) { set_reg16(30, z & 0xFFFF); if (mcu->pc22) ram[0x5B] = (z >> 16) & 0xFF; }
     uint16_t reg16(int n) const { return ram[n] | (ram[n + 1] << 8); }
     void set_reg16(int n, uint16_t v) { ram[n] = v & 0xFF; ram[n + 1] = v >> 8; }
-    uint8_t lpm(uint32_t z) const { return (flash[(z >> 1) & PC_MASK] >> ((z & 1) * 8)) & 0xFF; }
+    uint8_t lpm(uint32_t z) const { return (flash[(z >> 1) & pc_mask] >> ((z & 1) * 8)) & 0xFF; }
     static bool is32(uint16_t op) { return (op & 0xFC0F) == 0x9000 || (op & 0xFE0C) == 0x940C; }
 
     static uint8_t nzs(uint8_t s, uint8_t r) {
@@ -941,14 +734,14 @@ public:
 
     // =========================================================== instruction
     int step_cpu() {
-        uint16_t op = flash[pc & PC_MASK];
+        uint16_t op = flash[pc & pc_mask];
         uint32_t npc = pc + 1;
         int cyc = 1;
         int d = (op >> 4) & 0x1F, r = (op & 0xF) | ((op >> 5) & 0x10);
         int dh = 16 + ((op >> 4) & 0xF);
         uint8_t K = ((op >> 4) & 0xF0) | (op & 0xF);
         instrs++;
-#define SKIP() do { int w_ = is32(flash[npc & PC_MASK]) ? 2 : 1; npc += w_; cyc += w_; } while (0)
+#define SKIP() do { int w_ = is32(flash[npc & pc_mask]) ? 2 : 1; npc += w_; cyc += w_; } while (0)
         switch (op >> 12) {
         case 0x0:
             switch ((op >> 10) & 3) {
@@ -1010,7 +803,7 @@ public:
                 bool st = op & 0x200;
                 cyc = 2;
                 switch (op & 0xF) {
-                case 0x0: { uint16_t a = flash[npc & PC_MASK]; npc++; if (st) wr(a, ram[d]); else ram[d] = rd(a); break; }
+                case 0x0: { uint16_t a = flash[npc & pc_mask]; npc++; if (st) wr(a, ram[d]); else ram[d] = rd(a); break; }
                 case 0x1: case 0x2: case 0x9: case 0xA: case 0xC: case 0xD: case 0xE: {
                     int pr = (op & 0xF) >= 0xC ? 26 : (op & 0x8) ? 28 : 30;
                     uint16_t a = reg16(pr);
@@ -1057,7 +850,7 @@ public:
                     SREG() = nzs(s, R);
                     ram[d] = R;
                 } else if (lo >= 0xC) {                                                              // JMP/CALL
-                    uint32_t k = ((uint32_t)(((op >> 3) & 0x3E) | (op & 1)) << 16) | flash[npc & PC_MASK];
+                    uint32_t k = ((uint32_t)(((op >> 3) & 0x3E) | (op & 1)) << 16) | flash[npc & pc_mask];
                     npc++;
                     if (lo & 2) { push_pc(npc); cyc = mcu->pc22 ? 5 : 4; } else cyc = 3;
                     npc = k;
@@ -1070,7 +863,7 @@ public:
                         case 0x9508: npc = pop_pc(); cyc = mcu->pc22 ? 5 : 4; break;                // RET
                         case 0x9518: npc = pop_pc(); SREG() |= FI; irq_inhibit = true; cyc = 4; break; // RETI
                         case 0x9588: { if (mcu->type != MCU_ATTINY2313 ? (ram[SMCR] & 1) : (ram[0x55] & 0x20)) sleeping = true; } break; // SLEEP
-                        case 0x9598: paused = true; event = strf("BREAK instruction at 0x%04X", pc * 2); break;
+                        case 0x9598: paused = true; event = detail::strf("BREAK instruction at 0x%04X", pc * 2); break;
                         case 0x95A8: wdt_cnt = 0; break;                                             // WDR
                         case 0x95C8: ram[0] = lpm(reg16(30)); cyc = 3; break;                        // LPM
                         case 0x95D8: ram[0] = lpm(zx()); cyc = 3; break;                             // ELPM
@@ -1140,7 +933,7 @@ public:
         }
         }
 #undef SKIP
-        pc = npc & PC_MASK;
+        pc = npc & pc_mask;
         return cyc;
     }
 
@@ -1318,7 +1111,7 @@ public:
             wdt_cnt += c;
             int p = (w & 7) | ((w >> 2) & 8);
             if (p > 9) p = 9;
-            if (wdt_cnt >= (uint64_t)(F_CPU * 0.016) << p) { // 2048 cycles of the 128 kHz oscillator
+            if (wdt_cnt >= (uint64_t)(f_cpu * 0.016) << p) { // 2048 cycles of the 128 kHz oscillator
                 wdt_cnt = 0;
                 if (w & 0x40) ram[mcu->wdtcsr] |= 0x80;
                 else { reset(0x08, false); event = "watchdog reset"; }
@@ -1327,7 +1120,7 @@ public:
     }
 
     // executes one instruction (or one sleep slice) plus a pending interrupt
-    void step() {
+    void step() override {
         bool slept = sleeping;
         tick(sleeping ? 4 : step_cpu());
         if (irq_inhibit) irq_inhibit = false;
@@ -1335,102 +1128,20 @@ public:
             int v = irq_pending();
             if (v) { sleeping = false; take_irq(v); tick(slept ? 8 : 4); }
         }
-        if (user_map && user_map[pc]) last_user_pc = pc;
-        if (bpw[pc]) { paused = true; event = strf("breakpoint at 0x%04X", pc * 2); }
+        if (user_map && user_map[pc]) last_user_pc = (int64_t)pc * 2;
+        if (bp[pc]) { paused = true; event = detail::strf("breakpoint at 0x%04X", pc * 2); }
     }
 
-    void run_until(uint64_t target) {
+    void run_until(uint64_t target) override {
         while (cycles < target && !paused) step();
     }
 
-    // ============================================================= pin log
-    uint64_t log_idx(int i, uint64_t t) const { // #events with cycle <= t
-        uint64_t lo = pcount[i] > PLOG ? pcount[i] - PLOG : 0, hi = pcount[i];
-        while (lo < hi) {
-            uint64_t m = (lo + hi) / 2;
-            if ((plog[i][m % PLOG] >> 1) <= t) lo = m + 1; else hi = m;
-        }
-        return lo;
-    }
-    uint64_t ev_cyc(int i, uint64_t k) const { return plog[i][k % PLOG] >> 1; }
-    int ev_lvl(int i, uint64_t k) const { return plog[i][k % PLOG] & 1; }
-    int level_at(int i, uint64_t t) const {
-        uint64_t oldest = pcount[i] > PLOG ? pcount[i] - PLOG : 0;
-        if (pcount[i] == 0) return level(i);
-        uint64_t k = log_idx(i, t);
-        if (k == oldest) return !ev_lvl(i, oldest);
-        return ev_lvl(i, k - 1);
-    }
-    // frequency (Hz) and duty (0..1) of a pin over [ta, tb]
-    void measure(int i, uint64_t ta, uint64_t tb, double &freq, double &duty) const {
-        freq = 0; duty = 0;
-        if (tb <= ta) return;
-        uint64_t k0 = log_idx(i, ta), k1 = log_idx(i, tb);
-        if (k1 - k0 > 20000) { k0 = k1 - 20000; ta = ev_cyc(i, k0) ; k0++; }
-        int lvl = level_at(i, ta);
-        uint64_t t = ta, high = 0, first = 0, last = 0;
-        int rises = 0;
-        for (uint64_t k = k0; k < k1; k++) {
-            uint64_t c = ev_cyc(i, k);
-            if (lvl) high += c - t;
-            t = c;
-            lvl = ev_lvl(i, k);
-            if (lvl) { if (!rises) first = c; last = c; rises++; }
-        }
-        if (lvl) high += tb - t;
-        duty = (double)high / (tb - ta);
-        if (rises >= 2 && last > first) freq = (rises - 1) * F_CPU / (last - first);
-    }
-    // Pulse statistics of a pin over [ta, tb]. Only pulses with both edges inside the window count
-    // for the averages; duty includes the partial ones at the window's ends.
-    struct Pulses {
-        double freq, period, duty;         // Hz, seconds, 0..1
-        double hi_avg, hi_min, hi_max;     // high time per pulse (the crest), seconds
-        double lo_avg;                     // low time between pulses, seconds
-        int rises, falls, highs, lows;
-        uint64_t last_edge;                // cycle of the last edge in the window (0 = none)
-    };
-    Pulses pulses(int i, uint64_t ta, uint64_t tb) const {
-        Pulses r;
-        memset(&r, 0, sizeof r);
-        if (tb <= ta) return r;
-        uint64_t k0 = log_idx(i, ta), k1 = log_idx(i, tb);
-        if (k1 - k0 > 20000) { k0 = k1 - 20000; ta = ev_cyc(i, k0); k0++; }
-        int lvl = level_at(i, ta);
-        uint64_t t = ta, high = 0, first_rise = 0, last_rise = 0, hsum = 0, lsum = 0;
-        uint64_t hmin = UINT64_MAX, hmax = 0;
-        bool bounded = false; // the current segment started at an edge inside the window
-        for (uint64_t k = k0; k < k1; k++) {
-            uint64_t c = ev_cyc(i, k);
-            uint64_t len = c - t;
-            if (lvl) high += len;
-            if (bounded) {
-                if (lvl) { hsum += len; r.highs++; hmin = std::min(hmin, len); hmax = std::max(hmax, len); }
-                else { lsum += len; r.lows++; }
-            }
-            t = c;
-            lvl = ev_lvl(i, k);
-            bounded = true;
-            r.last_edge = c;
-            if (lvl) { if (!r.rises) first_rise = c; last_rise = c; r.rises++; } else r.falls++;
-        }
-        if (lvl) high += tb - t;
-        r.duty = (double)high / (tb - ta);
-        if (r.rises >= 2 && last_rise > first_rise) {
-            r.period = (last_rise - first_rise) / F_CPU / (r.rises - 1);
-            r.freq = 1 / r.period;
-        }
-        if (r.highs) { r.hi_avg = hsum / F_CPU / r.highs; r.hi_min = hmin / F_CPU; r.hi_max = hmax / F_CPU; }
-        if (r.lows) r.lo_avg = lsum / F_CPU / r.lows;
-        return r;
-    }
-
-    bool pwm_active(int i) const {
+    bool pwm_active(int i) const override {
         int p = pin_port(i), b = pin_bit(i);
         return (ovr_mask[p] & ram[A_DDR(p)] & (1 << b)) && !(p == mcu->uart_port && b == 1);
     }
 
-    std::string pin_mode(int i) const {
+    std::string pin_mode(int i) const override {
         int p = pin_port(i), b = pin_bit(i);
         uint8_t m = 1 << b, pud = mcu->type == MCU_ATTINY2313 ? 0x80 : 0x10;
         if (i == 1 && (ram[mcu->ucsrb] & 0x08)) return "TX";
@@ -1441,537 +1152,42 @@ public:
         if (ram[A_PORT(p)] & m && !(ram[MCUCR] & pud)) return "IN_PU";
         return "IN";
     }
+
+    // ================================================================ the Machine interface
+    void reset(bool hard) override { reset(0x01, hard); }
+    uint32_t pc_addr() const override { return pc * 2; }
+    uint32_t sp_addr() const override { return sp(); }
+    bool is_sleeping() const override { return sleeping; }
+    int level(int pin) const override { return (lv[pin_port(pin)] >> pin_bit(pin)) & 1; }
+    std::string pin_port_name(int pin) const override { return detail::strf("P%c%d", mcu->port_letters[pin_port(pin)], pin_bit(pin)); }
+    bool is_output(int pin) const override { return (ram[A_DDR(pin_port(pin))] >> pin_bit(pin)) & 1; }
+    void pin_detail(int pin, std::vector<PinRow> &rows) const override;
+    int adc_channel_now() const override { return mcu->has_adc && (ram[ADCSRA] & 0x80) ? adc_channel() : -1; }
+    std::vector<SerialInfo> serial_ports() const override;
+    int console_bit_cycles() const override { return (ram[mcu->ucsrb] & 0x18) ? uart_bitcyc() : 0; }
+    uint8_t peek(uint32_t a) const override { return a < ram.size() ? ram[a] : 0; }
+    void poke(uint32_t a, uint8_t v) override { if (a < ram.size()) ram[a] = v; }
+    uint8_t peek_code(uint32_t a) const override { return a / 2 < flash.size() ? (uint8_t)(flash[a / 2] >> ((a & 1) * 8)) : 0xFF; }
+    bool is_touched(uint32_t a) const override { return a < touched.size() && touched[a]; }
+    void set_wmark(uint32_t a, bool on) override { if (a < wmark.size()) wmark[a] = on; }
+    void clear_wmarks() override { std::fill(wmark.begin(), wmark.end(), 0); }
+    uint32_t min_sp_addr() const override { return min_sp; }
+    void eeprom_use(int &used, int &size, uint32_t &writes) const override {
+        used = 0;
+        for (int i = 0; i < mcu->ee_size; i++) used += eeprom[i] != 0xFF;
+        size = mcu->ee_size;
+        writes = ee_writes;
+    }
+    uint64_t irq_hits(int v) const override { return v >= 0 && v < mcu->num_irqs ? irq_count[v] : 0; }
+    int last_irq_vec() const override { return last_irq; }
+    bool irq_enabled() const override { return (ram[SREG_A] >> 7) & 1; }
+    std::string regs_text() const override;
+    std::string cpu_flags_text() const override;
+    std::string periph_text() const override;
+    int disasm(uint32_t addr, std::string &out, SymbolFn sym = 0, void *ctx = 0) const override;
+    void dwarf_state(dwarf::Machine &dm) const override;
 };
 
-// ============================================================================
-//  Debug info: ELF symbols + DWARF (v2..v5) line tables
-// ============================================================================
-
-struct Symbol {
-    uint32_t addr, size; // flash byte address (functions) or data address (objects)
-    std::string name, mangled;
-};
-
-static inline std::string demangle(const std::string &s) {
-    int st = 0;
-    char *d = abi::__cxa_demangle(s.c_str(), 0, 0, &st);
-    if (st == 0 && d) { std::string r(d); free(d); return r; }
-    return s;
-}
-static inline std::string base_name(const std::string &p) {
-    size_t k = p.rfind('/');
-    return k == std::string::npos ? p : p.substr(k + 1);
-}
-static inline std::string dir_name(const std::string &p) {
-    size_t k = p.rfind('/');
-    return k == std::string::npos ? "." : p.substr(0, k);
-}
-static inline bool file_exists(const std::string &p) {
-    struct stat st;
-    return stat(p.c_str(), &st) == 0 && S_ISREG(st.st_mode);
-}
-static inline std::string short_name(const std::string &d) {
-    size_t k = d.find('(');
-    return k == std::string::npos ? d : d.substr(0, k);
-}
-
-class DebugInfo {
-public:
-    dwarf::Info vars;                    // types, globals, function scopes and locals (.debug_info)
-    struct Row { uint32_t addr; int file, line; bool end; };
-    std::string elf;
-    std::vector<Symbol> funcs, objs;
-    std::vector<Row> rows;               // sorted by address
-    std::vector<std::string> files;      // global file table
-    std::vector<int32_t> word_row;       // flash word -> row index or -1
-    std::vector<uint8_t> user_word;      // flash word -> 1 when its line is in user code
-    std::vector<uint8_t> file_user;      // per file: 1 = user code, 0 = Arduino/toolchain internals
-    struct Region { uint32_t start, size; };
-    std::map<std::string, Region> ram_sec; // .data .bss .noinit, as data-space addresses
-    std::map<std::string, uint32_t> marks; // __heap_start, __brkval, ... (data-space addresses)
-    std::vector<std::string> search;     // extra directories to look for sources
-    std::map<int, std::vector<std::string> > src;
-    std::map<int, std::string> src_path;
-
-    void clear() {
-        elf.clear(); funcs.clear(); objs.clear(); rows.clear(); files.clear();
-        word_row.clear(); user_word.clear(); file_user.clear(); src.clear(); src_path.clear(); fidx.clear();
-        ram_sec.clear(); marks.clear(); vars.clear();
-    }
-    bool loaded() const { return !elf.empty(); }
-    bool has_lines() const { return !rows.empty(); }
-
-    // Arduino core and libraries, avr-libc, GCC runtime, generated sketch wrapper, or no real path
-    static bool is_internal(const std::string &p) {
-        static const char *pat[] = {"/Arduino15/", "/arduino15/", "/.arduino15/", "/arduino/sketches/",
-                                    "/Arduino/libraries/", "/arduino/libraries/", "/arduino-sketch-", "/arduino_build_",
-                                    "/avr/include/", "avr-libc", "/libgcc/", "/gcc/avr/"};
-        if (p.empty() || p[0] != '/') return true;
-        for (size_t i = 0; i < sizeof pat / sizeof pat[0]; i++)
-            if (p.find(pat[i]) != std::string::npos) return true;
-        return false;
-    }
-    bool is_user_row(int r) const { return r >= 0 && file_user[rows[r].file]; }
-
-    int row_at(uint32_t byteaddr) const {
-        uint32_t w = byteaddr >> 1;
-        return w < word_row.size() ? word_row[w] : -1;
-    }
-    const Symbol *func_at(uint32_t a) const {
-        size_t lo = 0, hi = funcs.size();
-        while (lo < hi) { size_t m = (lo + hi) / 2; if (funcs[m].addr <= a) lo = m + 1; else hi = m; }
-        if (!lo) return 0;
-        const Symbol &s = funcs[lo - 1];
-        return a < s.addr + std::max<uint32_t>(s.size, 2) ? &s : 0;
-    }
-    std::string where(uint32_t a) const {
-        const Symbol *s = func_at(a);
-        if (!s) return "";
-        return a == s->addr ? s->name : strf("%s+0x%X", s->name.c_str(), a - s->addr);
-    }
-    static const Symbol *find_in(const std::vector<Symbol> &v, const std::string &n) {
-        for (size_t i = 0; i < v.size(); i++)
-            if (v[i].name == n || v[i].mangled == n || short_name(v[i].name) == n) return &v[i];
-        return 0;
-    }
-    std::string loc(int r) const {
-        if (r < 0) return "";
-        return strf("%s:%d", base_name(files[rows[r].file]).c_str(), rows[r].line);
-    }
-
-    // source text of a file (cached); null when it can't be found
-    const std::vector<std::string> *source(int f, std::string &path) {
-        if (f < 0 || f >= (int)files.size()) return 0;
-        std::map<int, std::vector<std::string> >::iterator it = src.find(f);
-        if (it == src.end()) {
-            std::vector<std::string> cand(1, files[f]);
-            for (size_t i = 0; i < search.size(); i++) cand.push_back(search[i] + "/" + base_name(files[f]));
-            std::string found;
-            for (size_t i = 0; i < cand.size() && found.empty(); i++) if (file_exists(cand[i])) found = cand[i];
-            std::vector<std::string> lines;
-            if (!found.empty()) {
-                FILE *fp = fopen(found.c_str(), "r");
-                char buf[4096];
-                while (fp && fgets(buf, sizeof buf, fp)) {
-                    std::string l;
-                    for (char *c = buf; *c && *c != '\n' && *c != '\r'; c++) {
-                        if (*c == '\t') l.append(4 - l.size() % 4, ' ');
-                        else l.push_back(*c);
-                    }
-                    lines.push_back(l);
-                }
-                if (fp) fclose(fp);
-            }
-            src_path[f] = found;
-            it = src.insert(std::make_pair(f, lines)).first;
-        }
-        path = src_path[f].empty() ? files[f] : src_path[f];
-        return src_path[f].empty() ? 0 : &it->second;
-    }
-
-    // breakpoint spec: 0xADDR | function | file:line | line (in curfile)
-    bool resolve(const std::string &spec, int curfile, uint32_t &addr, std::string &err) const {
-        if (spec.size() > 2 && spec[0] == '0' && (spec[1] == 'x' || spec[1] == 'X')) {
-            addr = (uint32_t)strtoul(spec.c_str(), 0, 16);
-            return true;
-        }
-        std::string file;
-        int line = -1;
-        size_t colon = spec.rfind(':');
-        bool digits = !spec.empty() && spec.find_first_not_of("0123456789") == std::string::npos;
-        if (digits) line = atoi(spec.c_str());
-        else if (colon != std::string::npos && colon + 1 < spec.size() &&
-                 spec.find_first_not_of("0123456789", colon + 1) == std::string::npos) {
-            file = spec.substr(0, colon);
-            line = atoi(spec.c_str() + colon + 1);
-        }
-        if (line > 0) {
-            if (file.empty() && curfile < 0) { err = "no current source file for line " + spec; return false; }
-            for (int l = line; l < line + 20; l++) {
-                uint32_t best = UINT32_MAX;
-                for (size_t i = 0; i < rows.size(); i++) {
-                    const Row &r = rows[i];
-                    if (r.end || r.line != l) continue;
-                    bool match = file.empty() ? r.file == curfile
-                                              : (files[r.file] == file || base_name(files[r.file]) == base_name(file));
-                    if (match && r.addr < best) best = r.addr;
-                }
-                if (best != UINT32_MAX) { addr = best; return true; }
-            }
-            err = "no code at " + spec;
-            return false;
-        }
-        const Symbol *s = find_in(funcs, spec);
-        if (s) { addr = s->addr; return true; }
-        err = "unknown location: " + spec;
-        return false;
-    }
-
-    bool load(const std::string &path, std::string &err) {
-        clear();
-        std::vector<uint8_t> b;
-        FILE *f = fopen(path.c_str(), "rb");
-        if (!f) { err = strf("cannot open %s", path.c_str()); return false; }
-        uint8_t tmp[65536];
-        size_t n;
-        while ((n = fread(tmp, 1, sizeof tmp, f)) > 0) b.insert(b.end(), tmp, tmp + n);
-        fclose(f);
-        if (b.size() < 52 || memcmp(&b[0], "\x7f" "ELF", 4) || b[4] != 1) { err = "not an ELF32 file"; return false; }
-        auto u16 = [&](size_t o) -> uint32_t { return o + 2 <= b.size() ? (b[o] | b[o + 1] << 8) : 0; };
-        auto u32 = [&](size_t o) -> uint32_t { return u16(o) | u16(o + 2) << 16; };
-        struct Sec { uint32_t name, type, addr, off, size, link; std::string sname; };
-        std::vector<Sec> sec;
-        uint32_t shoff = u32(32), shes = u16(46), shn = u16(48), shstr = u16(50);
-        if (!shes || shoff + (uint64_t)shn * shes > b.size()) { err = "bad ELF section table"; return false; }
-        for (uint32_t i = 0; i < shn; i++) {
-            size_t h = shoff + i * shes;
-            Sec s = {u32(h), u32(h + 4), u32(h + 12), u32(h + 16), u32(h + 20), u32(h + 24), ""};
-            if (s.type != 8 && (uint64_t)s.off + s.size > b.size()) s.size = 0; // SHT_NOBITS (.bss) has no file data
-            sec.push_back(s);
-        }
-        auto cstr = [&](const Sec *s, uint64_t o) -> std::string {
-            if (!s || o >= s->size) return "";
-            const char *p = (const char *)&b[s->off + o];
-            return std::string(p, strnlen(p, s->size - o));
-        };
-        if (shstr < sec.size())
-            for (size_t i = 0; i < sec.size(); i++) sec[i].sname = cstr(&sec[shstr], sec[i].name);
-        for (size_t i = 0; i < sec.size(); i++) {
-            const Sec &x = sec[i];
-            if ((x.sname == ".data" || x.sname == ".bss" || x.sname == ".noinit") && x.addr >= 0x800000 && x.addr < 0x810000) {
-                Region r = {x.addr - 0x800000, x.size};
-                ram_sec[x.sname] = r;
-            }
-        }
-        auto find = [&](const char *nm) -> const Sec * {
-            for (size_t i = 0; i < sec.size(); i++) if (sec[i].sname == nm && sec[i].size) return &sec[i];
-            return 0;
-        };
-
-        // symbols
-        for (size_t i = 0; i < sec.size(); i++) {
-            if (sec[i].type != 2 || sec[i].link >= sec.size()) continue; // SHT_SYMTAB
-            const Sec &st = sec[i], &ss = sec[sec[i].link];
-            for (uint32_t o = st.off; o + 16 <= st.off + st.size; o += 16) {
-                uint32_t val = u32(o + 4), sz = u32(o + 8);
-                int type = b[o + 12] & 0xF;
-                std::string nm = cstr(&ss, u32(o));
-                if (nm.empty()) continue;
-                Symbol s = {val, sz, demangle(nm), nm};
-                if (val >= 0x800000 && val < 0x810000 && (nm == "__heap_start" || nm == "__brkval" || nm == "__malloc_margin" ||
-                                                          nm == "__malloc_heap_start" || nm == "__malloc_heap_end"))
-                    marks[nm] = val - 0x800000;
-                if (type == 2 && val < 0x800000) funcs.push_back(s);
-                else if (type == 1 && val >= 0x800000 && val < 0x810000) { s.addr = val - 0x800000; objs.push_back(s); }
-            }
-        }
-        std::sort(funcs.begin(), funcs.end(), [](const Symbol &a, const Symbol &c) { return a.addr < c.addr || (a.addr == c.addr && a.size > c.size); });
-        funcs.erase(std::unique(funcs.begin(), funcs.end(), [](const Symbol &a, const Symbol &c) { return a.addr == c.addr; }), funcs.end());
-
-        // line tables
-        const Sec *dl = find(".debug_line");
-        auto blob = [&](const Sec *s) { Blob o = {s ? &b[s->off] : 0, s ? s->size : 0}; return o; };
-        if (dl) parse_lines(&b[dl->off], dl->size, blob(find(".debug_line_str")), blob(find(".debug_str")));
-        auto dsec = [&](const char *nm) { const Sec *x = find(nm); dwarf::Section o; if (x) { o.data = &b[x->off]; o.size = x->size; } return o; };
-        vars.load(dsec(".debug_info"), dsec(".debug_abbrev"), dsec(".debug_str"), dsec(".debug_line_str"), dsec(".debug_loc"),
-                  dsec(".debug_loclists"), dsec(".debug_ranges"), dsec(".debug_rnglists"));
-        std::stable_sort(rows.begin(), rows.end(), [](const Row &a, const Row &c) { return a.addr < c.addr || (a.addr == c.addr && a.end && !c.end); });
-        for (size_t i = 0; i < files.size(); i++) file_user.push_back(!is_internal(files[i]));
-        word_row.assign(FLASH_WORDS, -1);
-        for (size_t i = 0; i < rows.size();) {
-            // rows sharing an address (inlined code: loop() into main(), millis() into loop()):
-            // the last one in user code wins, otherwise the last one
-            size_t j = i, pick = SIZE_MAX, last = SIZE_MAX;
-            for (; j < rows.size() && rows[j].addr == rows[i].addr; j++) {
-                if (rows[j].end || rows[j].file < 0) continue;
-                last = j;
-                if (file_user[rows[j].file]) pick = j;
-            }
-            if (pick == SIZE_MAX) pick = last;
-            if (pick != SIZE_MAX) {
-                uint32_t a1 = j < rows.size() ? rows[j].addr : rows[i].addr + 2;
-                for (uint32_t a = rows[i].addr; a < a1 && a / 2 < (uint32_t)FLASH_WORDS; a += 2) word_row[a / 2] = (int32_t)pick;
-            }
-            i = j;
-        }
-        user_word.assign(FLASH_WORDS, 0);
-        for (int w = 0; w < FLASH_WORDS; w++) user_word[w] = is_user_row(word_row[w]);
-        elf = path;
-        return true;
-    }
-
-private:
-    std::map<std::string, int> fidx;
-    int file_id(const std::string &p) {
-        std::map<std::string, int>::iterator it = fidx.find(p);
-        if (it != fidx.end()) return it->second;
-        files.push_back(p);
-        return fidx[p] = (int)files.size() - 1;
-    }
-
-    struct Rd {
-        const uint8_t *p, *e;
-        uint8_t u8() { return p < e ? *p++ : (p = e, 0); }
-        uint32_t u16() { uint32_t v = u8(); return v | (uint32_t)u8() << 8; }
-        uint32_t u32() { uint32_t v = u16(); return v | u16() << 16; }
-        uint64_t u64() { uint64_t v = u32(); return v | (uint64_t)u32() << 32; }
-        uint64_t uleb() { uint64_t r = 0; int s = 0; uint8_t c; do { c = u8(); if (s < 64) r |= (uint64_t)(c & 0x7F) << s; s += 7; } while ((c & 0x80) && p < e); return r; }
-        int64_t sleb() { int64_t r = 0; int s = 0; uint8_t c; do { c = u8(); if (s < 64) r |= (int64_t)(c & 0x7F) << s; s += 7; } while ((c & 0x80) && p < e); if (s < 64 && (c & 0x40)) r |= -((int64_t)1 << s); return r; }
-        std::string str() { std::string s; while (p < e && *p) s += (char)*p++; if (p < e) p++; return s; }
-        void skip(uint64_t n) { p = (uint64_t)(e - p) < n ? e : p + n; }
-    };
-
-    struct Blob {
-        const uint8_t *p;
-        uint32_t n;
-        std::string at(uint64_t o) const {
-            if (!p || o >= n) return "";
-            const char *c = (const char *)p + o;
-            return std::string(c, strnlen(c, n - o));
-        }
-    };
-
-    void parse_lines(const uint8_t *data, uint32_t size, Blob lstr, Blob dstr) {
-        Rd all = {data, data + size};
-        while (all.p + 4 <= all.e) {
-            uint64_t len = all.u32();
-            bool off64 = false;
-            if (len == 0xFFFFFFFFu) { len = all.u64(); off64 = true; }
-            if (len > (uint64_t)(all.e - all.p)) break;
-            const uint8_t *end = all.p + len;
-            Rd r = {all.p, end};
-            all.p = end;
-            int ver = r.u16();
-            if (ver < 2 || ver > 5) continue;
-            if (ver >= 5) { r.u8(); r.u8(); }
-            uint64_t hlen = off64 ? r.u64() : r.u32();
-            const uint8_t *prog = r.p + hlen;
-            if (prog > end) continue;
-            int minlen = r.u8();
-            if (ver >= 4) r.u8();
-            bool def_stmt = r.u8();
-            int lbase = (int8_t)r.u8();
-            int lrange = r.u8(), obase = r.u8();
-            if (!lrange) continue;
-            std::vector<int> oplen(obase > 0 ? obase : 1, 0);
-            for (int i = 1; i < obase; i++) oplen[i] = r.u8();
-            std::vector<std::string> dirs;
-            std::vector<int> fmap;
-            auto join = [](const std::string &d, const std::string &f) {
-                return (f.empty() || f[0] == '/' || d.empty()) ? f : d + "/" + f;
-            };
-            if (ver >= 5) {
-                // entry-format driven tables
-                auto table = [&](std::vector<std::pair<std::string, uint64_t> > &out) {
-                    int nf = r.u8();
-                    std::vector<std::pair<uint64_t, uint64_t> > fmt;
-                    for (int i = 0; i < nf; i++) { uint64_t ct = r.uleb(); fmt.push_back(std::make_pair(ct, r.uleb())); }
-                    uint64_t cnt = r.uleb();
-                    for (uint64_t k = 0; k < cnt && r.p < r.e; k++) {
-                        std::string path;
-                        uint64_t dir = 0;
-                        for (size_t j = 0; j < fmt.size(); j++) {
-                            std::string s;
-                            uint64_t num = 0;
-                            switch (fmt[j].second) {
-                            case 0x08: s = r.str(); break;                                                     // string
-                            case 0x1f: s = lstr.at(off64 ? r.u64() : r.u32()); break;                         // line_strp
-                            case 0x0e: s = dstr.at(off64 ? r.u64() : r.u32()); break;                         // strp
-                            case 0x0f: num = r.uleb(); break;
-                            case 0x0b: num = r.u8(); break;
-                            case 0x05: num = r.u16(); break;
-                            case 0x06: num = r.u32(); break;
-                            case 0x07: num = r.u64(); break;
-                            case 0x1e: r.skip(16); break;
-                            case 0x09: r.skip(r.uleb()); break;
-                            default: r.p = r.e; break; // unsupported form: give up on this unit
-                            }
-                            if (fmt[j].first == 1) path = s;
-                            else if (fmt[j].first == 2) dir = num;
-                        }
-                        out.push_back(std::make_pair(path, dir));
-                    }
-                };
-                std::vector<std::pair<std::string, uint64_t> > d5, f5;
-                table(d5);
-                for (size_t i = 0; i < d5.size(); i++) dirs.push_back(d5[i].first);
-                table(f5);
-                for (size_t i = 0; i < f5.size(); i++)
-                    fmap.push_back(file_id(join(f5[i].second < dirs.size() ? dirs[f5[i].second] : "", f5[i].first)));
-            } else {
-                dirs.push_back("");
-                for (;;) { std::string d = r.str(); if (d.empty()) break; dirs.push_back(d); }
-                fmap.push_back(-1);
-                for (;;) {
-                    std::string fn = r.str();
-                    if (fn.empty()) break;
-                    uint64_t di = r.uleb(); r.uleb(); r.uleb();
-                    fmap.push_back(file_id(join(di < dirs.size() ? dirs[di] : "", fn)));
-                }
-            }
-            // line number program
-            r.p = prog;
-            uint64_t addr = 0;
-            int file = 1, line = 1;
-            bool stmt = def_stmt;
-            (void)stmt;
-            auto emit = [&](bool endseq) {
-                int g = (file >= 0 && file < (int)fmap.size()) ? fmap[file] : -1;
-                if (g >= 0 || endseq) { Row w = {(uint32_t)addr, g, line, endseq}; rows.push_back(w); }
-            };
-            while (r.p < r.e) {
-                int op = r.u8();
-                if (op >= obase) {
-                    int adj = op - obase;
-                    addr += (uint64_t)(adj / lrange) * minlen;
-                    line += lbase + adj % lrange;
-                    emit(false);
-                } else if (op == 0) {
-                    uint64_t l = r.uleb();
-                    const uint8_t *next = r.p + l;
-                    if (next > r.e) break;
-                    int sub = l ? r.u8() : 0;
-                    if (sub == 1) { emit(true); addr = 0; file = 1; line = 1; stmt = def_stmt; }
-                    else if (sub == 2) { addr = 0; for (uint64_t k = 0; k + 1 < l && k < 8; k++) addr |= (uint64_t)r.u8() << (8 * k); }
-                    r.p = next;
-                } else switch (op) {
-                    case 1: emit(false); break;
-                    case 2: addr += r.uleb() * minlen; break;
-                    case 3: line += (int)r.sleb(); break;
-                    case 4: file = (int)r.uleb(); break;
-                    case 5: r.uleb(); break;
-                    case 6: stmt = !stmt; break;
-                    case 7: break;
-                    case 8: addr += (uint64_t)((255 - obase) / lrange) * minlen; break;
-                    case 9: addr += r.u16(); break;
-                    default: { for (int k = 0; k < oplen[op]; k++) r.uleb(); } break;
-                }
-            }
-        }
-    }
-};
-
-// ============================================================================
-//  Disassembler
-// ============================================================================
-
-static inline std::string io_name(int a) {
-    static const struct { int a; const char *n; } t[] = {
-        {0x23, "PINB"}, {0x24, "DDRB"}, {0x25, "PORTB"}, {0x26, "PINC"}, {0x27, "DDRC"}, {0x28, "PORTC"},
-        {0x29, "PIND"}, {0x2A, "DDRD"}, {0x2B, "PORTD"}, {0x35, "TIFR0"}, {0x36, "TIFR1"}, {0x37, "TIFR2"},
-        {0x3B, "PCIFR"}, {0x3C, "EIFR"}, {0x3D, "EIMSK"}, {0x3E, "GPIOR0"}, {0x3F, "EECR"}, {0x40, "EEDR"},
-        {0x41, "EEARL"}, {0x42, "EEARH"}, {0x44, "TCCR0A"}, {0x45, "TCCR0B"}, {0x46, "TCNT0"}, {0x47, "OCR0A"},
-        {0x48, "OCR0B"}, {0x4C, "SPCR"}, {0x4D, "SPSR"}, {0x4E, "SPDR"}, {0x53, "SMCR"}, {0x54, "MCUSR"},
-        {0x55, "MCUCR"}, {0x5D, "SPL"}, {0x5E, "SPH"}, {0x5F, "SREG"}};
-    for (size_t i = 0; i < sizeof t / sizeof t[0]; i++) if (t[i].a == a) return t[i].n;
-    return strf("0x%02X", a - 0x20);
-}
-
-static inline int disasm(const Nano &m, uint32_t a, std::string &o, const DebugInfo *dbg = 0) {
-    auto sym = [&](uint32_t byteaddr) -> std::string {
-        if (!dbg) return "";
-        std::string w = dbg->where(byteaddr);
-        return w.empty() ? "" : " <" + w + ">";
-    };
-    uint16_t op = m.flash[a & PC_MASK], nx = m.flash[(a + 1) & PC_MASK];
-    int d = (op >> 4) & 0x1F, r = (op & 0xF) | ((op >> 5) & 0x10), dh = 16 + ((op >> 4) & 0xF);
-    int K = ((op >> 4) & 0xF0) | (op & 0xF);
-    static const char *alu[4][4] = {{"", "cpc", "sbc", "add"}, {"cpse", "cp", "sub", "adc"},
-                                    {"and", "eor", "or", "mov"}, {"", "", "", ""}};
-    static const char *imm[5] = {"cpi", "sbci", "subi", "ori", "andi"};
-    static const char *one[8] = {"com", "neg", "swap", "inc", "?", "asr", "lsr", "ror"};
-    static const char *brs[2][8] = {{"brcs", "breq", "brmi", "brvs", "brlt", "brhs", "brts", "brie"},
-                                    {"brcc", "brne", "brpl", "brvc", "brge", "brhc", "brtc", "brid"}};
-    static const char *fl = "cznvshti";
-    int words = 1;
-    switch (op >> 12) {
-    case 0x0: case 0x1: case 0x2: {
-        int g = op >> 12, s = (op >> 10) & 3;
-        if (g == 0 && s == 0) {
-            if (op == 0) o = "nop";
-            else if ((op >> 8) == 1) o = strf("movw r%d,r%d", ((op >> 4) & 0xF) * 2, (op & 0xF) * 2);
-            else if ((op >> 8) == 2) o = strf("muls r%d,r%d", dh, 16 + (op & 0xF));
-            else {
-                static const char *mm[4] = {"mulsu", "fmul", "fmuls", "fmulsu"};
-                o = strf("%s r%d,r%d", mm[((op >> 6) & 2) | ((op >> 3) & 1)], 16 + ((op >> 4) & 7), 16 + (op & 7));
-            }
-        } else if (d == r && g == 0 && s == 3) o = strf("lsl r%d", d);
-        else if (d == r && g == 1 && s == 3) o = strf("rol r%d", d);
-        else if (d == r && g == 2 && s == 1) o = strf("clr r%d", d);
-        else if (d == r && g == 2 && s == 0) o = strf("tst r%d", d);
-        else o = strf("%s r%d,r%d", alu[g][s], d, r);
-        break;
-    }
-    case 0x3: case 0x4: case 0x5: case 0x6: case 0x7:
-        o = strf("%s r%d,0x%02X", imm[(op >> 12) - 3], dh, K);
-        break;
-    case 0x8: case 0xA: {
-        int q = (op & 7) | ((op >> 7) & 0x18) | ((op >> 8) & 0x20);
-        char p = (op & 8) ? 'Y' : 'Z';
-        std::string ptr = q ? strf("%c+%d", p, q) : std::string(1, p);
-        o = (op & 0x200) ? strf("st%s %s,r%d", q ? "d" : "", ptr.c_str(), d) : strf("ld%s r%d,%s", q ? "d" : "", d, ptr.c_str());
-        break;
-    }
-    case 0x9: {
-        int g = (op >> 9) & 7, lo = op & 0xF;
-        if (g <= 1) {
-            bool st = g;
-            static const char *pm[16] = {"", "Z+", "-Z", "", "Z", "Z+", "Z", "Z+", "", "Y+", "-Y", "", "X", "X+", "-X", ""};
-            if (lo == 0) { o = st ? strf("sts 0x%04X,r%d", nx, d) : strf("lds r%d,0x%04X", d, nx); words = 2; }
-            else if (lo == 0xF) o = strf("%s r%d", st ? "push" : "pop", d);
-            else if (lo >= 4 && lo <= 7 && !st) o = strf("%s r%d,%s", lo < 6 ? "lpm" : "elpm", d, pm[lo]);
-            else if (*pm[lo]) o = st ? strf("st %s,r%d", pm[lo], d) : strf("ld r%d,%s", d, pm[lo]);
-            else o = strf(".word 0x%04X", op);
-        } else if (g == 2) {
-            if (lo < 8 && lo != 4) o = strf("%s r%d", one[lo], d);
-            else if (lo == 0xA) o = strf("dec r%d", d);
-            else if (lo >= 0xC) {
-                uint32_t k = ((uint32_t)(((op >> 3) & 0x3E) | (op & 1)) << 16) | nx;
-                o = strf("%s 0x%04X", (lo & 2) ? "call" : "jmp", k * 2) + sym(k * 2);
-                words = 2;
-            } else if (lo == 8 && !(op & 0x100)) o = strf("%s%c", (op & 0x80) ? "cl" : "se", fl[(op >> 4) & 7]);
-            else switch (op) {
-                case 0x9508: o = "ret"; break;
-                case 0x9518: o = "reti"; break;
-                case 0x9588: o = "sleep"; break;
-                case 0x9598: o = "break"; break;
-                case 0x95A8: o = "wdr"; break;
-                case 0x95C8: o = "lpm"; break;
-                case 0x95E8: o = "spm"; break;
-                case 0x9409: o = "ijmp"; break;
-                case 0x9509: o = "icall"; break;
-                case 0x9419: o = "eijmp"; break;
-                case 0x9519: o = "eicall"; break;
-                default: o = strf(".word 0x%04X", op);
-            }
-        } else if (g == 3) o = strf("%s r%d,%d", (op & 0x100) ? "sbiw" : "adiw", 24 + ((op >> 3) & 6), ((op >> 2) & 0x30) | (op & 0xF));
-        else if (g <= 5) {
-            static const char *bi[4] = {"cbi", "sbic", "sbi", "sbis"};
-            o = strf("%s %s,%d", bi[(op >> 8) & 3], io_name(0x20 + ((op >> 3) & 0x1F)).c_str(), op & 7);
-        } else o = strf("mul r%d,r%d", d, r);
-        break;
-    }
-    case 0xB: {
-        std::string io = io_name(0x20 + (((op >> 5) & 0x30) | (op & 0xF)));
-        o = (op & 0x800) ? strf("out %s,r%d", io.c_str(), d) : strf("in r%d,%s", d, io.c_str());
-        break;
-    }
-    case 0xC: case 0xD: {
-        int k = (int16_t)(op << 4) >> 4;
-        uint32_t t = ((a + 1 + k) & PC_MASK) * 2;
-        o = strf("%s 0x%04X", (op >> 12) == 0xC ? "rjmp" : "rcall", t) + ((op >> 12) == 0xD ? sym(t) : std::string());
-        break;
-    }
-    case 0xE: o = K == 0xFF ? strf("ser r%d", dh) : strf("ldi r%d,0x%02X", dh, K); break;
-    case 0xF: {
-        int s = (op >> 10) & 3, b = op & 7;
-        if (s <= 1) o = strf("%s 0x%04X", brs[s][b], ((a + 1 + ((int8_t)(((op >> 3) & 0x7F) << 1) >> 1)) & PC_MASK) * 2);
-        else if (s == 2) o = strf("%s r%d,%d", (op & 0x200) ? "bst" : "bld", d, b);
-        else o = strf("%s r%d,%d", (op & 0x200) ? "sbrs" : "sbrc", d, b);
-        break;
-    }
-    }
-    return words;
-}
+} // namespace nanoemu
 
 #endif

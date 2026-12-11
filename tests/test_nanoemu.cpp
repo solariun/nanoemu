@@ -6,10 +6,13 @@
 //
 //     make test
 //     NANOEMU_SHOTS=/some/dir ./bin/test_nanoemu   # also saves screenshots of the UI as PNG
-#include "../src/emu.h"
+#include "../src/ui_util.h"
+#include "nanoemu/avr.h"
 #include "../src/scope.h"
 #include "../src/watch.h"
 #include "../src/debugger.h"
+
+using nanoemu::Avr;
 
 static int checks = 0, failures = 0;
 
@@ -93,19 +96,19 @@ static void test_log_trigger() {
     check(!scope::log_trigger(lg, 50, scope::EDGE_BOTH, 0, 1000, at), "trigger: level never crossed");
 }
 
-// a Nano running the demo sketch for `secs`
-static void run(Nano &m, double secs) { m.run_until(m.cycles + (uint64_t)(secs * F_CPU)); }
+// a machine running the demo sketch for `secs`
+static void run(Machine &m, double secs) { m.run_until(m.cycles + (uint64_t)(secs * m.f_cpu)); }
 
 static void test_pins() {
-    static Nano m;
+    static Avr m(BOARD_NANO, Options());
     DebugInfo dbg;
     std::string err;
     int size;
     check(m.load(DEMO, err, size), "demo firmware loads", err);
-    m.reset(0x01, true);
+    m.reset(true);
     run(m, 0.3);
     // D6: analogWrite(6, 64) on Timer0 fast PWM: 976.6 Hz, 25 %
-    uint64_t t1 = m.cycles, t0 = t1 - (uint64_t)(0.01 * F_CPU);
+    uint64_t t1 = m.cycles, t0 = t1 - (uint64_t)(0.01 * m.f_cpu);
     std::vector<float> duty, lvl;
     std::vector<uint16_t> ch;
     scope::pin_duty(m, 6, t0, t1, 1024, duty);
@@ -136,28 +139,28 @@ static void test_pins() {
 
 // ----------------------------------------------------------------------- watches
 static void test_watches() {
-    static Nano m;
+    static Avr m(BOARD_NANO, Options());
     DebugInfo dbg;
     std::string err;
     int size;
     m.load(DEMO, err, size);
-    m.reset(0x01, true);
-    check(dbg.load(DEMO, err), "demo .elf symbols", err);
+    m.reset(true);
+    check(dbg.load(DEMO, err, m.board.flash_base, m.flash_size, m.ram_start, m.ram_end), "demo .elf symbols", err);
     Watch w;
-    check(parse_watch("presses", dbg, w, err) && w.size == 4 && w.eff() == W_U32 && w.addr >= 0x100, "watch: a global by name", err);
-    check(parse_watch("fade", dbg, w, err) && w.name == "loop::fade" && w.size == 1, "watch: a function's static by its short name", err);
-    check(parse_watch("loop::fade:i8", dbg, w, err) && w.type == W_I8, "watch: full name and a type", err);
-    check(parse_watch("0x1c5:u16", dbg, w, err) && w.addr == 0x1c5 && w.width() == 2, "watch: an address with a type", err);
-    check(parse_watch("0x200:6", dbg, w, err) && w.size == 6 && w.eff() == W_HEX, "watch: an address with a byte count is hex", err);
-    check(!parse_watch("nosuchvar", dbg, w, err), "watch: an unknown name is refused", err);
-    check(!parse_watch("0x50", dbg, w, err), "watch: an I/O address is refused", err);
-    check(!parse_watch("presses:q7", dbg, w, err), "watch: an unknown type is refused", err);
+    check(parse_watch("presses", dbg, m, w, err) && w.size == 4 && w.eff() == W_U32 && w.addr >= 0x100, "watch: a global by name", err);
+    check(parse_watch("fade", dbg, m, w, err) && w.name == "loop::fade" && w.size == 1, "watch: a function's static by its short name", err);
+    check(parse_watch("loop::fade:i8", dbg, m, w, err) && w.type == W_I8, "watch: full name and a type", err);
+    check(parse_watch("0x1c5:u16", dbg, m, w, err) && w.addr == 0x1c5 && w.width() == 2, "watch: an address with a type", err);
+    check(parse_watch("0x200:6", dbg, m, w, err) && w.size == 6 && w.eff() == W_HEX, "watch: an address with a byte count is hex", err);
+    check(!parse_watch("nosuchvar", dbg, m, w, err), "watch: an unknown name is refused", err);
+    check(!parse_watch("0x50", dbg, m, w, err), "watch: an I/O address is refused", err);
+    check(!parse_watch("presses:q7", dbg, m, w, err), "watch: an unknown type is refused", err);
 
     Watches ws;
     ws.attach(m);
-    parse_watch("presses", dbg, w, err);
+    parse_watch("presses", dbg, m, w, err);
     ws.add(w);
-    parse_watch("fade", dbg, w, err);
+    parse_watch("fade", dbg, m, w, err);
     ws.add(w);
     run(m, 0.05);
     uint64_t fades = ws.list[1].log.count;
@@ -175,15 +178,15 @@ static void test_watches() {
     check(ws.list[0].text(m) == "1  0x00000001", "watch: text with hex", ws.list[0].text(m));
     check(write_watch(m, ws.list[0], "0x10", err) && ws.list[0].value(m) == 16, "watch: write a value from the UI", err);
     Watch f;
-    parse_watch("0x300:float", dbg, f, err);
+    parse_watch("0x300:float", dbg, m, f, err);
     check(write_watch(m, f, "1.5", err) && f.value(m) == 1.5 && f.text(m) == "1.5", "watch: float write and read");
     Watch s;
-    parse_watch("0x310:str", dbg, s, err);
+    parse_watch("0x310:str", dbg, m, s, err);
     s.size = 8;
     write_watch(m, s, "hi", err);
     check(s.text(m) == "\"hi\"", "watch: a string", s.text(m));
     Watch i8;
-    parse_watch("0x320:i8", dbg, i8, err);
+    parse_watch("0x320:i8", dbg, m, i8, err);
     write_watch(m, i8, "-3", err);
     check(i8.value(m) == -3, "watch: a signed byte");
     ws.remove(0);
@@ -219,29 +222,28 @@ static std::string tree_text(ui::TreeNode &root) {
 // ------------------------------------------------------------------- other chips
 static void test_mcus() {
     // ATtiny2313 (Alissa Fujimoto's port): the example's UART greeting at 9600 baud and the port pattern
-    check(elf_mcu("examples/attiny2313/tiny.elf") == MCU_ATTINY2313 && elf_mcu("examples/mega/mega.elf") == MCU_ATMEGA2560 &&
-              elf_mcu(DEMO) == MCU_ATMEGA328P, "mcu: the .elf's architecture picks the chip");
-    set_mcu(MCU_ATTINY2313);
+    check(elf_board("examples/attiny2313/tiny.elf") == BOARD_TINY2313 && elf_board("examples/mega/mega.elf") == BOARD_MEGA &&
+              elf_board(DEMO) == BOARD_NANO, "mcu: the .elf's architecture picks the chip");
     {
-        static Nano t;
-        t = Nano();
+        static Avr t(BOARD_TINY2313, Options());
         std::string err;
         int size = 0;
         check(t.load("examples/attiny2313/tiny.elf", err, size), "tiny2313: load", err);
         run(t, 0.35);
         check(t.txout.find("Hello from ATtiny2313!") != std::string::npos && t.txout.find("Tick") != std::string::npos,
               "tiny2313: USART output", t.txout.substr(0, 60));
-        check(mcu->npins == 18 && std::fabs(t.baud() - 9615) < 5, "tiny2313: 18 pins, 9600 baud", strf("%g", t.baud()));
+        check(t.board.npins == 18 && std::fabs(t.baud() - 9615) < 5, "tiny2313: 18 pins, 9600 baud", strf("%g", t.baud()));
         check(t.level(7) + t.level(8) == 1, "tiny2313: port B pattern on D7/D8 (PB0/PB1)");
-        F_CPU = 20e6; // --freq: the same UBRR is faster with a faster clock
-        check(std::fabs(t.baud() - 12019) < 5, "--freq: the clock scales the baud rate", strf("%g", t.baud()));
-        F_CPU = 16e6;
+        Options fast;
+        fast.f_cpu = 20e6; // --freq: the same UBRR is faster with a faster clock
+        static Avr t20(BOARD_TINY2313, fast);
+        t20.load("examples/attiny2313/tiny.elf", err, size);
+        run(t20, 0.05);
+        check(std::fabs(t20.baud() - 12019) < 5, "--freq: the clock scales the baud rate", strf("%g", t20.baud()));
     }
     // Arduino Mega 2560
-    set_mcu(MCU_ATMEGA2560);
     {
-        static Nano g;
-        g = Nano();
+        static Avr g(BOARD_MEGA, Options());
         std::string err;
         int size = 0;
         check(g.load("examples/mega/mega.elf", err, size) && size > 65536, "mega: load a 96 KB image", err);
@@ -264,13 +266,81 @@ static void test_mcus() {
         check(g.level(22) + g.level(23) + g.level(24) + g.level(25) + g.level(26) + g.level(27) + g.level(28) + g.level(29) == 1,
               "mega: port A running light (D22..D29)");
     }
-    set_mcu(MCU_ATMEGA328P);
+}
+
+// ----------------------------------------------------------------- ARM boards
+// The same sketch on the Arduino Zero and the Arduino Due (examples/zero, examples/due): "ready", an echo of
+// each received byte, and every 100 ms millis(), analogRead(A0) and the presses counted by the D2 interrupt;
+// D13 blinks, D9 has analogWrite(9, 64).
+struct ArmBoard {
+    Board id;
+    const char *elf, *bin, *hex;
+    double pwm_hz;        // D9: the Zero's TCC1 at 48 MHz / 65536; the Due's PWM channel at its core's 1 kHz
+    double vref;
+};
+
+static void test_arm_board(const ArmBoard &a) {
+    const char *nm = BOARDS[a.id].board_name;
+    check(elf_board(a.elf) == a.id, strf("%s: the .elf names the board", nm));
+    std::unique_ptr<Machine> m = create_machine(a.id);
+    std::string err;
+    int size = 0;
+    check(m->load(a.elf, err, size) && size > 0, strf("%s: load the .elf", nm), err);
+    m->reset(true);
+    m->rxq.push_back('a');
+    m->rxq.push_back('b');
+    run(*m, 0.25);
+    std::string out = m->txout;
+    check(out.compare(0, 7, "ready\r\n") == 0 && out.find("echo:a") != std::string::npos && out.find("echo:b") != std::string::npos,
+          strf("%s: serial println and echo", nm), out.substr(0, 60));
+    check(out.find("t=100 a0=512 v=1.65 high presses=0") != std::string::npos && out.find("t=200 ") != std::string::npos,
+          strf("%s: millis() and analogRead(A0) at half scale", nm), out.substr(0, 160));
+    SerialInfo con = m->serial_ports()[0];
+    check(con.name == "Serial" && std::fabs(con.baud - 115200) / 115200 < 0.02, strf("%s: Serial at 115200 baud", nm),
+          strf("%s %g", con.name.c_str(), con.baud));
+    double f = 0, du = 0;
+    m->measure(9, m->cycles - (uint64_t)(0.1 * m->f_cpu), m->cycles, f, du);
+    check(std::fabs(f - a.pwm_hz) / a.pwm_hz < 0.01 && std::fabs(du - 64.0 / 255) < 0.01 && m->pin_mode(9) == "PWM",
+          strf("%s: analogWrite(9, 64) is PWM at 25 %%", nm), strf("%g Hz %g", f, du));
+    check(m->pcount[13] >= 2 && m->pin_mode(13) == "OUT", strf("%s: D13 blinks", nm), strf("%llu edges", (unsigned long long)m->pcount[13]));
+    // the button on D2 (INPUT_PULLUP, FALLING): press it once
+    m->ext[2] = 0;
+    m->pins_changed();
+    run(*m, 0.01);
+    m->ext[2] = -1;
+    m->pins_changed();
+    m->adcv[0] = ADC_FULL;   // A0 at the board's VDD
+    m->txout.clear();
+    run(*m, 0.2);
+    check(m->txout.find("presses=1") != std::string::npos, strf("%s: the D2 interrupt counts one press", nm), m->txout.substr(0, 80));
+    check(m->txout.find(strf("a0=1023 v=%.2f", a.vref)) != std::string::npos, strf("%s: analogRead(A0) at full scale", nm), m->txout.substr(0, 80));
+    check(m->event.empty() && !m->paused, strf("%s: no fault", nm), m->event);
+    // the same sketch from the .bin (and the .hex) gives the same first second of output
+    for (int k = 0; k < 2; k++) {
+        const char *path = k ? a.hex : a.bin;
+        if (!path) continue;
+        std::unique_ptr<Machine> b = create_machine(a.id);
+        check(b->load(path, err, size), strf("%s: load %s", nm, path), err);
+        b->reset(true);
+        run(*b, 0.25);
+        check(b->txout.compare(0, 7, "ready\r\n") == 0 && b->txout.find("t=200 a0=512 v=1.65 high presses=0") != std::string::npos,
+              strf("%s: %s runs like the .elf", nm, k ? ".hex" : ".bin"), b->txout.substr(0, 40));
+    }
+}
+
+static void test_arm() {
+    const ArmBoard zero = {BOARD_ZERO, "examples/zero/zero.elf", "examples/zero/zero.bin", "examples/zero/zero.hex", 48e6 / 65536, 3.3};
+    const ArmBoard due = {BOARD_DUE, "examples/due/due.elf", "examples/due/due.bin", 0, 1000, 3.3};
+    test_arm_board(zero);
+    test_arm_board(due);
+    check(find_board("genuino_zero") == BOARD_ZERO && find_board("atsamd21g18a") == BOARD_ZERO && find_board("sam3x8e") == BOARD_DUE,
+          "boards: --mcu names for the Zero and the Due");
 }
 
 static void test_ui() {
     static Debugger d;
     check(d.load(DEMO), "UI: load the demo", d.msg);
-    d.m.run_until((uint64_t)(0.25 * F_CPU));
+    d.m->run_until((uint64_t)(0.25 * d.m->f_cpu));
     d.drain_tx();
     ui::TestScreen screen(d.app, 180, 50);
     frame(d, screen);
@@ -293,7 +363,7 @@ static void test_ui() {
     check(seli >= 0 && d.lv.channels[seli].name == "D6", "scope: D6 selected in the lanes");
     check(d.an_peak && fabs(d.an_peak_f - 976.6) < 60, "scope: the selected pin's FFT peak", strf("%g Hz", d.an_peak_f));
     check(screen.contains("FFT") && screen.contains("peak"), "scope: measurements show the FFT peak");
-    for (int i = 0; i < 4; i++) { d.m.run_until(d.m.cycles + 80000); frame(d, screen); }
+    for (int i = 0; i < 4; i++) { d.m->run_until(d.m->cycles + 80000); frame(d, screen); }
     check(d.wf.history().height() > 0 && !d.wf.history().empty(), "scope: the waterfall gets rows");
     check(screen.contains("duty") && screen.contains("expect"), "scope: the pin's measurements (duty, timer)");
 
@@ -311,7 +381,7 @@ static void test_ui() {
     // trigger on D6 rising: the window placed on an edge, t = 0 at the trigger
     screen.type("t");
     frame(d, screen);
-    check(d.trig_edge == scope::EDGE_RISE && d.trig_found && d.m.level_at(6, d.trig_at) == 1 && d.m.level_at(6, d.trig_at - 1) == 0,
+    check(d.trig_edge == scope::EDGE_RISE && d.trig_found && d.m->level_at(6, d.trig_at) == 1 && d.m->level_at(6, d.trig_at - 1) == 0,
           "scope: rising-edge trigger found on the selected pin");
     check(d.lv.from < 0 && d.lv.to > 0 && fabs(d.lv.from / (d.lv.to - d.lv.from) + d.trig_pos) < 1e-6, "scope: t = 0 is the trigger");
     screen.type("t");
@@ -336,7 +406,7 @@ static void test_ui() {
     // hold
     screen.type("h");
     uint64_t held = d.win_t1;
-    d.m.run_until(d.m.cycles + 100000);
+    d.m->run_until(d.m->cycles + 100000);
     frame(d, screen);
     check(d.hold && d.win_t1 == held && screen.contains("STOPPED"), "scope: h stops the display");
     screen.type("h");
@@ -347,12 +417,12 @@ static void test_ui() {
     check(d.add_watch("presses") && d.add_watch("fade"), "vars: watch two variables", d.msg);
     frame(d, screen);
     check(screen.contains("loop::fade") && screen.contains("presses"), "vars: the watch table lists them");
-    d.m.ext[2] = 0;
-    d.m.pins_changed();
-    d.m.run_until(d.m.cycles + 160000);
-    d.m.ext[2] = -1;
-    d.m.pins_changed();
-    d.m.run_until(d.m.cycles + 160000);
+    d.m->ext[2] = 0;
+    d.m->pins_changed();
+    d.m->run_until(d.m->cycles + 160000);
+    d.m->ext[2] = -1;
+    d.m->pins_changed();
+    d.m->run_until(d.m->cycles + 160000);
     frame(d, screen);
     check(d.watchT.rows[0][3] == "1  0x00000001" && screen.contains("presses"), "vars: presses shows the press", d.watchT.rows[0][3]);
     bool lane = false;
@@ -361,7 +431,7 @@ static void test_ui() {
     // select fade: its FFT and stats come from the logged writes
     d.selc = Debugger::ChanRef{Debugger::CH_VAR, 1};
     d.tdiv_i = 15; // 100 ms/div: a second of the fade ramp
-    d.m.run_until(d.m.cycles + (uint64_t)(3 * F_CPU));
+    d.m->run_until(d.m->cycles + (uint64_t)(3 * d.m->f_cpu));
     frame(d, screen);
     check(d.an_stats.known > 0 && d.an_stats.max > d.an_stats.min, "vars: the selected variable's statistics", strf("%g..%g", d.an_stats.min, d.an_stats.max));
     check(!d.an_db.empty() && screen.contains("writes"), "vars: the variable's spectrum and measurements");
@@ -391,7 +461,7 @@ static void test_ui() {
     d.all_ch = true;
     d.select_pin(14 + 6); // A6 (ADC only)
     d.set_adc(6, 1023);
-    d.m.run_until(d.m.cycles + 20000);
+    d.m->run_until(d.m->cycles + 20000);
     frame(d, screen);
     check(d.selc.kind == Debugger::CH_ADC && d.an_stats.max > 4.9, "scope: an ADC channel in volts", strf("%g", d.an_stats.max));
     // a single capture on D6
@@ -401,9 +471,9 @@ static void test_ui() {
     screen.type("o");
     frame(d, screen);
     check(d.single_armed && !d.hold, "scope: o arms a single capture");
-    d.m.run_until(d.m.cycles + 200000);
+    d.m->run_until(d.m->cycles + 200000);
     frame(d, screen);
-    check(d.hold && !d.single_armed && d.have_last_trig && d.trig_at > d.arm_cyc && d.m.level_at(6, d.trig_at) == 1,
+    check(d.hold && !d.single_armed && d.have_last_trig && d.trig_at > d.arm_cyc && d.m->level_at(6, d.trig_at) == 1,
           "scope: the single capture freezes on a trigger after it was armed");
     // narrow terminal: still draws
     screen.resize(110, 34);
@@ -415,10 +485,10 @@ static void test_ui() {
     d.varTabs.selected = Debugger::VT_LOCALS;
     d.relayout();
     d.toggle_breakpoint("analogWrite");
-    d.m.paused = false;
-    d.m.run_until(d.m.cycles + (uint64_t)(0.5 * F_CPU));
+    d.m->paused = false;
+    d.m->run_until(d.m->cycles + (uint64_t)(0.5 * d.m->f_cpu));
     frame(d, screen);
-    check(d.m.paused && screen.contains("analogWrite()"), "locals: the function at the breakpoint", d.m.event);
+    check(d.m->paused && screen.contains("analogWrite()"), "locals: the function at the breakpoint", d.m->event);
     check(tree_has(d.localsT.root, "pin = 3"), "locals: a parameter in a register (analogWrite's pin)", tree_text(d.localsT.root));
     check(tree_has(d.localsT.root, "presses = ") && tree_has(d.localsT.root, "globals"), "locals: the sketch's globals");
     check(tree_has(d.localsT.root, "Arduino core"), "locals: the core's globals in their own (closed) group");
@@ -426,17 +496,17 @@ static void test_ui() {
     shot(d.app, "locals");
 
     // ---- the Board menu: switch to the Mega and stop in loop() with two struct locals
-    d.switch_board(MCU_ATMEGA2560);
-    check(mcu->type == MCU_ATMEGA2560 && d.m.flash.size() == 131072, "board: the Board menu switches to the Mega");
+    d.switch_board(BOARD_MEGA);
+    check(d.m->board.id == BOARD_MEGA && d.m->flash_size == 262144, "board: the Board menu switches to the Mega");
     check(d.load("examples/mega/mega.elf"), "board: load the Mega example", d.msg);
     frame(d, screen);
     check(screen.contains("ARDUINO MEGA 2560") && screen.contains("ATMEGA2560") && screen.contains("D53") && screen.contains("A15"),
           "board: the Mega board picture", screen.text().substr(0, 6000));
     d.toggle_breakpoint("mega.ino:64");
-    d.m.paused = false;
-    d.m.run_until(d.m.cycles + (uint64_t)(1.0 * F_CPU));
+    d.m->paused = false;
+    d.m->run_until(d.m->cycles + (uint64_t)(1.0 * d.m->f_cpu));
     frame(d, screen);
-    check(d.m.paused && tree_has(d.localsT.root, "a0 = {raw=512") && tree_has(d.localsT.root, "Sample"),
+    check(d.m->paused && tree_has(d.localsT.root, "a0 = {raw=512") && tree_has(d.localsT.root, "Sample"),
           "locals: a struct local (Mega, loop())", tree_text(d.localsT.root));
     ui::TreeNode *a0 = 0;
     for (ui::TreeNode *n : all_nodes(d.localsT.root)) if (n->label.compare(0, 5, "a0 = ") == 0) a0 = n;
@@ -444,7 +514,31 @@ static void test_ui() {
     check(tree_has(d.localsT.root, "volts = 2.50"), "locals: expanding a struct shows its members", tree_text(d.localsT.root));
     check(tree_has(d.localsT.root, "statics") && tree_has(d.localsT.root, "loop()::step = "), "locals: the function's statics", tree_text(d.localsT.root));
     shot(d.app, "mega");
-    d.switch_board(MCU_ATMEGA328P);
+
+    // ---- the Zero and the Due in the debugger: board picture, registers, a struct local at a breakpoint
+    const struct { Board b; const char *elf, *line, *chip, *title; } arm[2] = {
+        {BOARD_ZERO, "examples/zero/zero.elf", "zero.ino:48", "ATSAMD21G18A", "ARDUINO ZERO"},
+        {BOARD_DUE, "examples/due/due.elf", "due.ino:48", "ATSAM3X8E", "ARDUINO DUE"}};
+    for (int k = 0; k < 2; k++) {
+        const char *nm = BOARDS[arm[k].b].board_name;
+        d.switch_board(arm[k].b);
+        check(d.load(arm[k].elf), strf("%s: load in the debugger", nm), d.msg);
+        frame(d, screen);
+        check(screen.contains(arm[k].title) && screen.contains(arm[k].chip) && screen.contains("xPSR") && screen.contains("primask"),
+              strf("%s: board picture and Cortex-M registers", nm), screen.text().substr(0, 4000));
+        d.toggle_breakpoint(arm[k].line);
+        d.m->paused = false;
+        d.m->run_until(d.m->cycles + (uint64_t)(0.5 * d.m->f_cpu));
+        frame(d, screen);
+        // (gcc keeps `high` on the Zero at this line and drops it on the Due: shown as such, never as a guess)
+        check(d.m->paused && tree_has(d.localsT.root, k ? "a0 = {raw=512, volts=1.65161, high=<optimized out>}" : "a0 = {raw=512, volts=1.65161, high=true}")
+                  && tree_has(d.localsT.root, "Sample"),
+              strf("%s: a struct local at a breakpoint (typed DWARF: volts computed in float)", nm), tree_text(d.localsT.root));
+        check(tree_has(d.localsT.root, "presses = 0"), strf("%s: a global in SRAM", nm), tree_text(d.localsT.root));
+        d.toggle_breakpoint(arm[k].line);
+        shot(d.app, k ? "due" : "zero");
+    }
+    d.switch_board(BOARD_NANO);
 }
 
 int main() {
@@ -454,6 +548,7 @@ int main() {
     test_pins();
     test_watches();
     test_mcus();
+    test_arm();
     test_ui();
     printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
