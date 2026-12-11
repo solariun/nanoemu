@@ -333,7 +333,7 @@ static void test_arm() {
     const ArmBoard due = {BOARD_DUE, "examples/due/due.elf", "examples/due/due.bin", 0, 1000, 3.3};
     test_arm_board(zero);
     test_arm_board(due);
-    check(find_board("genuino_zero") == BOARD_ZERO && find_board("atsamd21g18a") == BOARD_ZERO && find_board("sam3x8e") == BOARD_DUE,
+    check(find_board("genuino_zero") < 0 && find_board("atsamd21g18a") == BOARD_ZERO && find_board("sam3x8e") == BOARD_DUE,
           "boards: --mcu names for the Zero and the Due");
 }
 
@@ -537,6 +537,24 @@ static void test_ui() {
         check(tree_has(d.localsT.root, "presses = 0"), strf("%s: a global in SRAM", nm), tree_text(d.localsT.root));
         d.toggle_breakpoint(arm[k].line);
         shot(d.app, k ? "due" : "zero");
+        if (k == 0) {
+            // the Board menu: every board, the one in use with a check, opened on it (B7)
+            d.menu.activate(3);   // File, Run, View, Board
+            frame(d, screen);
+            bool all = true;
+            for (const BoardMenuRow &r : BOARD_MENU) all = all && screen.contains(r.label);
+            check(all, "board menu: lists the Nano, Mega, ATtiny2313, Zero and Due", screen.text().substr(0, 3000));
+            check(screen.contains("\u2713 Arduino Zero") && !screen.contains("\u2713 Arduino Nano"),
+                  "board menu: the board in use (the Zero) has the check", screen.text().substr(0, 3000));
+            // the highlighted row has its own background: on the Zero's row, not on the Nano's (the first)
+            int zx = 0, zy = 0, nx = 0, ny = 0;
+            bool found = screen.find("Arduino Zero", zx, zy) && screen.find("Arduino Nano (ATmega328P)", nx, ny);
+            check(found && !(screen.at(zx, zy).bg == screen.at(nx, ny).bg), "board menu: opens on the board in use");
+            shot(d.app, "board_menu");
+            screen.key(gfx::terminal::KeyEnter);   // picks the highlighted row: the board stays the Zero
+            frame(d, screen);
+            check(d.m->board.id == BOARD_ZERO && !d.app.popupOpen(), "board menu: Enter keeps the board in use");
+        }
     }
     d.switch_board(BOARD_NANO);
 }

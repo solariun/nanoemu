@@ -24,7 +24,7 @@ const BoardInfo BOARDS[NUM_BOARDS] = {
      18, PIN_NAME_2313, "BAD", 99, 0, 5.0, 19, IRQ_NAMES_2313},
     {BOARD_MEGA, ARCH_AVR, "Arduino Mega 2560", "ATmega2560", "mega mega2560 atmega2560", 16e6, 0, 262144, 8192, 0x200, 0x2200,
      4096, 70, PIN_NAME_2560, "ABCDEFGHJKL", 54, 16, 5.0, 57, IRQ_NAMES_2560},
-    {BOARD_ZERO, ARCH_ARM, "Arduino Zero", "ATSAMD21G18A", "zero genuino_zero samd21 atsamd21g18a", 48e6, 0, 262144, 8192,
+    {BOARD_ZERO, ARCH_ARM, "Arduino Zero", "ATSAMD21G18A", "zero samd21 atsamd21g18a", 48e6, 0, 262144, 8192,
      0x20000000, 0x20008000, 0, 27, PIN_NAME_ZERO, "AB", 14, 6, 3.3, 16 + 28, IRQ_NAMES_ZERO},
     {BOARD_DUE, ARCH_ARM, "Arduino Due", "ATSAM3X8E", "due sam3x8e atsam3x8e", 84e6, 0x80000, 524288, 0,
      0x20070000, 0x20088000, 0, 70, PIN_NAME_DUE, "ABCD", 54, 12, 3.3, 16 + 45, IRQ_NAMES_DUE},

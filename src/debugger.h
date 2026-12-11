@@ -98,6 +98,16 @@ static const HPin BOT_HDR[15] = {{"D13", 13}, {"3V3", -3}, {"REF", -4}, {"A0", 1
 static const double SPEEDS[] = {0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1, 2, 4, 10, 0};
 static const int NSPEEDS = sizeof SPEEDS / sizeof SPEEDS[0];
 
+// The Board menu, in menu order: one row per board (B7)
+struct BoardMenuRow { Board board; const char *id, *label; };
+static const BoardMenuRow BOARD_MENU[] = {
+    {BOARD_NANO, "board_nano", "Arduino Nano (ATmega328P)"},
+    {BOARD_MEGA, "board_mega", "Arduino Mega 2560 (ATmega2560)"},
+    {BOARD_TINY2313, "board_tiny", "ATtiny2313 / 2313A"},
+    {BOARD_ZERO, "board_zero", "Arduino Zero (ATSAMD21G18A)"},
+    {BOARD_DUE, "board_due", "Arduino Due (ATSAM3X8E)"}};
+static_assert(sizeof(BOARD_MENU) / sizeof(BOARD_MENU[0]) == NUM_BOARDS, "every board needs a Board menu row");
+
 class Debugger {
 public:
     std::unique_ptr<Machine> m;
@@ -484,23 +494,24 @@ public:
         A.add("wtype", "Change the selected variable's type", [this]() { cycle_type(); }).key('y').group("Variables");
         A.add("wdel", "Remove the selected watch", [this]() { remove_watch(); }).key(gfx::terminal::KeyDelete).group("Variables");
         // board
-        A.add("board_nano", "Arduino Nano (ATmega328P)", [this]() { switch_board(BOARD_NANO); }).group("Board")
-            .checked([this]() { return m->board.id == BOARD_NANO; });
-        A.add("board_mega", "Arduino Mega 2560 (ATmega2560)", [this]() { switch_board(BOARD_MEGA); }).group("Board")
-            .checked([this]() { return m->board.id == BOARD_MEGA; });
-        A.add("board_tiny", "ATtiny2313 / 2313A", [this]() { switch_board(BOARD_TINY2313); }).group("Board")
-            .checked([this]() { return m->board.id == BOARD_TINY2313; });
-        A.add("board_zero", "Arduino Zero / Genuino Zero (ATSAMD21G18A)", [this]() { switch_board(BOARD_ZERO); }).group("Board")
-            .checked([this]() { return m->board.id == BOARD_ZERO; });
-        A.add("board_due", "Arduino Due (ATSAM3X8E)", [this]() { switch_board(BOARD_DUE); }).group("Board")
-            .checked([this]() { return m->board.id == BOARD_DUE; });
+        for (const BoardMenuRow &r : BOARD_MENU) {
+            Board b = r.board;
+            A.add(r.id, r.label, [this, b]() { switch_board(b); }).group("Board")
+                .checked([this, b]() { return m->board.id == b; });
+        }
         A.add("help", "Keys", [this]() { app.message("arduinoemu keys", app.actions().helpText(12)); }).key('?').key(gfx::terminal::KeyF1).group("Help");
 
         menu.bar = true;
         menu.menu("File", std::vector<std::string>{"open", "reload", "restart", "-", "quit"})
             .menu("Run", std::vector<std::string>{"run", "step", "break", "-", "faster", "slower"})
             .menu("View", std::vector<std::string>{"source", "internal", "-", "serial", "clear"})
-            .menu("Board", std::vector<std::string>{"board_nano", "board_mega", "board_tiny"})
+            .menu("Board", [this](ui::Menu &bm) {
+                std::vector<std::string> ids;
+                for (const BoardMenuRow &r : BOARD_MENU) ids.push_back(r.id);
+                ui::fillMenu(bm, app, ids);
+                for (size_t i = 0; i < ids.size(); i++)
+                    if (BOARD_MENU[i].board == m->board.id) bm.selected = (int)i;   // opens on the board in use (B7)
+            })
             .menu("Scope", std::vector<std::string>{"expand", "hold", "single", "-", "trig", "tmode", "tpos", "-", "tdiv-", "tdiv+", "cursors", "fft", "allch", "live"})
             .menu("Variables", std::vector<std::string>{"watch", "wedit", "wtype", "wdel"})
             .action("help", "?");

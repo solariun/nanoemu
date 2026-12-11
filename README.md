@@ -6,7 +6,7 @@
 </p>
 
 A **microcontroller emulator and debugger for the terminal**: Arduino Nano (ATmega328P), Arduino Mega 2560
-(ATmega2560), ATtiny2313 / 2313A, **Arduino Zero / Genuino Zero (ATSAMD21G18A, ARM Cortex-M0+)** and **Arduino Due
+(ATmega2560), ATtiny2313 / 2313A, **Arduino Zero (ATSAMD21G18A, ARM Cortex-M0+)** and **Arduino Due
 (ATSAM3X8E, ARM Cortex-M3)**. It runs the firmware you build with the Arduino tools (`.hex`, `.elf` or `.bin`) and shows the
 board, the source line being executed, the **variables in scope** (locals, arguments, statics, globals), the
 registers, memory, peripherals and a serial console. At the bottom is an **oscilloscope / logic analyzer** with
@@ -63,7 +63,7 @@ macOS and Linux. Use a terminal of at least 110×34; 180×50 or larger looks bes
 | Arduino Nano (default) | ATmega328P | `--mcu nano` | 32 KB flash, 2 KB SRAM, 1 KB EEPROM; ports B C D; Timer0/1/2; USART0; ADC0..7; INT0/1, PCINT0..2; watchdog; SPI/TWI stubs |
 | Arduino Mega 2560 | ATmega2560 | `--mcu mega`, an avr6 `.elf` | 256 KB flash (3-byte return addresses, `EIJMP`/`EICALL`, `ELPM` with `RAMPZ`), 8 KB SRAM, 4 KB EEPROM; ports A..L (D0..D53, A0..A15); Timer0..5; USART0; ADC0..15; INT0..7, PCINT0..2 |
 | ATtiny2313 / 2313A | ATtiny2313 | `--mcu attiny2313`, an avr25 `.elf` | 2 KB flash, 128 B SRAM, 128 B EEPROM; ports A B D; Timer0/1; USART; INT0/1, PCINT (port B); watchdog |
-| Arduino Zero / Genuino Zero | ATSAMD21G18A, Cortex-M0+, 48 MHz | `--mcu zero` (`genuino_zero`, `samd21`), an ARM `.elf` | 256 KB flash (sketch after the 8 KB bootloader), 32 KB SRAM; every ARMv6-M instruction; NVIC, SysTick; PORT A/B; `Serial` = SERCOM5, `Serial1` = SERCOM0 on D0/D1; TCC0..2 and TC3..5 PWM (732 Hz); 12-bit ADC read as 10-bit, 0..3.3 V; DAC; EIC interrupts |
+| Arduino Zero | ATSAMD21G18A, Cortex-M0+, 48 MHz | `--mcu zero` (`samd21`), an ARM `.elf` | 256 KB flash (sketch after the 8 KB bootloader), 32 KB SRAM; every ARMv6-M instruction; NVIC, SysTick; PORT A/B; `Serial` = SERCOM5, `Serial1` = SERCOM0 on D0/D1; TCC0..2 and TC3..5 PWM (732 Hz); 12-bit ADC read as 10-bit, 0..3.3 V; DAC; EIC interrupts |
 | Arduino Due | ATSAM3X8E, Cortex-M3, 84 MHz | `--mcu due` (`sam3x8e`), an ARM `.elf` loaded at 0x80000 | 512 KB flash, 96 KB SRAM; ARMv7-M Thumb-2 (divide, bitfields, IT, LDREX/STREX); NVIC with BASEPRI/FAULTMASK, SysTick; PIO A..D; `Serial` = UART on D0/D1, `Serial1..3` = USART0/1/3; PWM controller (1 kHz) and TC PWM; 12-bit ADC, 0..3.3 V; DACC; PIO interrupts |
 
 The **Board** menu switches the board while the program runs. It builds a new machine and reloads the firmware on it.

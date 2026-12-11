@@ -26,7 +26,7 @@ static void usage(const char *p) {
     fprintf(stderr,
             "usage: %s [options] firmware.{bin,hex,elf}\n"
             "  --mcu TYPE   nano / atmega328p (default), mega / atmega2560, attiny2313 (also for the attiny2313a),\n"
-            "               zero / genuino_zero / samd21 / atsamd21g18a (Arduino Zero, 48 MHz Cortex-M0+),\n"
+            "               zero / samd21 / atsamd21g18a (Arduino Zero, 48 MHz Cortex-M0+),\n"
             "               due / sam3x8e / atsam3x8e (Arduino Due, 84 MHz Cortex-M3);\n"
             "               an .elf selects its board by itself (avr5 Nano, avr6 Mega, avr25 ATtiny2313, ARM by its\n"
             "               load address: Due at 0x80000, else Zero), and so does the .elf next to a .hex or .bin;\n"
