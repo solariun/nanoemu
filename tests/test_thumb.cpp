@@ -1,14 +1,14 @@
-// nanoemu - tests of the Cortex-M core alone (no chip): small Thumb / Thumb-2 programs (tests/thumb_cases.h,
+// arduinoEmu - tests of the Cortex-M core alone (no chip): small Thumb / Thumb-2 programs (tests/thumb_cases.h,
 // assembled by tools/gen_thumb_tests.py) run on the library's arm::Cpu over a bus of flash and SRAM; each must
 // end on its BKPT with the registers, flags and memory given. Then the disassembler's text for a few encodings.
-#include "nanoemu/arm_cpu.h"
+#include "arduinoemu/arm_cpu.h"
 
 #include <cstdio>
 #include <cstring>
 #include <string>
 
-using nanoemu::arm::Bus;
-using nanoemu::arm::Cpu;
+using arduinoemu::arm::Bus;
+using arduinoemu::arm::Cpu;
 
 struct RegVal { int reg; uint32_t val; };
 struct MemVal { uint32_t addr, val; };
@@ -62,7 +62,7 @@ static std::string flags_of(const Cpu &c) {
 
 static void run_case(const ThumbCase &t) {
     NullBus bus;
-    Cpu cpu(bus, t.v7m ? nanoemu::arm::V7M : nanoemu::arm::V6M, NUM_IRQS, PRIO_BITS);
+    Cpu cpu(bus, t.v7m ? arduinoemu::arm::V7M : arduinoemu::arm::V6M, NUM_IRQS, PRIO_BITS);
     cpu.flash.assign(FLASH_SIZE, 0xFF);
     memcpy(&cpu.flash[0], t.code, t.size);
     cpu.ram.assign(RAM_SIZE, 0);
@@ -95,11 +95,11 @@ static void run_case(const ThumbCase &t) {
 
 static void run_disasm(const DisasmCase &d) {
     NullBus bus;
-    Cpu cpu(bus, nanoemu::arm::V7M, NUM_IRQS, PRIO_BITS);
+    Cpu cpu(bus, arduinoemu::arm::V7M, NUM_IRQS, PRIO_BITS);
     cpu.flash.assign(FLASH_SIZE, 0xFF);
     memcpy(&cpu.flash[0], d.bytes, d.size);
     std::string out;
-    int n = nanoemu::arm::disasm_thumb(cpu, 0, out);
+    int n = arduinoemu::arm::disasm_thumb(cpu, 0, out);
     check(out == d.text && n == d.size, std::string("disasm: ") + d.text, out);
 }
 

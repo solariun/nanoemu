@@ -1,9 +1,9 @@
-/nanoemu
+/arduinoemu
 *.o
 *.obj
 *.eep.hex
 .DS_Store
 /build/
 /bin/
-/nanoemu.d
-/nanoemu.dSYM/
+/arduinoemu.d
+/arduinoemu.dSYM/

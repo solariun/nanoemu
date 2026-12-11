@@ -1,4 +1,4 @@
-// nanoemu demo: blink, PWM fade on every PWM pin, ADC readout,
+// arduinoEmu demo: blink, PWM fade on every PWM pin, ADC readout,
 // INT0 button counter, EEPROM boot counter and a serial echo.
 #include <EEPROM.h>
 

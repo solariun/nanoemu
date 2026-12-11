@@ -1,13 +1,13 @@
-// nanoemu - the ARM boards' common part: run loop, registers view, plain registers, flash image.
+// arduinoEmu - the ARM boards' common part: run loop, registers view, plain registers, flash image.
 // SPDX-License-Identifier: MIT
-#include "nanoemu/arm_machine.h"
-#include "nanoemu/dwarf.h"
+#include "arduinoemu/arm_machine.h"
+#include "arduinoemu/dwarf.h"
 
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
 
-namespace nanoemu {
+namespace arduinoemu {
 
 static std::string fmt(const char *f, ...) __attribute__((format(printf, 1, 2)));
 static std::string fmt(const char *f, ...) {
@@ -162,4 +162,4 @@ void ArmMachine::dwarf_state(dwarf::Machine &dm) const {
     dm.byte_fn = [](const void *ctx, uint32_t a) -> uint8_t { return static_cast<const ArmMachine *>(ctx)->cpu.peek(a); };
 }
 
-} // namespace nanoemu
+} // namespace arduinoemu

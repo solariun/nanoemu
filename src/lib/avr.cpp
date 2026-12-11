@@ -1,12 +1,12 @@
-// nanoemu - the AVR core's out-of-line parts: the debugger's panels (registers, peripherals, a pin's
+// arduinoEmu - the AVR core's out-of-line parts: the debugger's panels (registers, peripherals, a pin's
 // timer), the serial port, the DWARF view of the machine, and the disassembler.
 // SPDX-License-Identifier: MIT
-#include "nanoemu/avr.h"
-#include "nanoemu/dwarf.h"
+#include "arduinoemu/avr.h"
+#include "arduinoemu/dwarf.h"
 
 #include <cmath>
 
-namespace nanoemu {
+namespace arduinoemu {
 
 using detail::strf;
 
@@ -252,4 +252,4 @@ int Avr::disasm(uint32_t addr, std::string &out, SymbolFn sym, void *ctx) const 
 
 std::unique_ptr<Machine> make_avr(Board b, const Options &o) { return std::unique_ptr<Machine>(new Avr(b, o)); }
 
-} // namespace nanoemu
+} // namespace arduinoemu

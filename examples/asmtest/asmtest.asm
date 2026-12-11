@@ -1,4 +1,4 @@
-; nanoemu self-test in plain AVR assembly (build: avra asmtest.asm)
+; arduinoEmu self-test in plain AVR assembly (build: avra asmtest.asm)
 ; - USART 115200 (U2X), RX interrupt echo
 ; - Timer0 fast PWM /64 on OC0A (D6, 25%) + overflow ISR tick counter
 ; - Timer1 CTC toggling OC1A (D9) at 1 kHz

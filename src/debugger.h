@@ -1,5 +1,5 @@
-// nanoemu - the debugger: the terminal user interface (built from Graphicx widgets only), the input, the
-// real-time pacing loop, and the headless and serial-only modes. It drives any nanoemu::Machine (AVR or ARM
+// arduinoEmu - the debugger: the terminal user interface (built from Graphicx widgets only), the input, the
+// real-time pacing loop, and the headless and serial-only modes. It drives any arduinoemu::Machine (AVR or ARM
 // boards) through the library's API. Header-only, included by one translation unit per program.
 //
 // Screen (normal):
@@ -9,20 +9,20 @@
 //   key hints (StatusBar)
 // Expanded scope ('x', the [Expand] button, Enter on the lanes): the scope takes the whole body, analog lanes
 // get taller and the FFT and waterfall get half the width.
-#ifndef NANOEMU_DEBUGGER_H
-#define NANOEMU_DEBUGGER_H
+#ifndef ARDUINOEMU_DEBUGGER_H
+#define ARDUINOEMU_DEBUGGER_H
 
 #include <graphicx/tui.h>
 
-#include "nanoemu/boards.h"
-#include "nanoemu/debug_info.h"
-#include "nanoemu/dwarf.h"
-#include "nanoemu/machine.h"
+#include "arduinoemu/boards.h"
+#include "arduinoemu/debug_info.h"
+#include "arduinoemu/dwarf.h"
+#include "arduinoemu/machine.h"
 #include "watch.h"
 
 #include <set>
 
-using namespace nanoemu;
+using namespace arduinoemu;
 namespace ui = gfx::ui;
 using gfx::Rgb;
 
@@ -494,7 +494,7 @@ public:
             .checked([this]() { return m->board.id == BOARD_ZERO; });
         A.add("board_due", "Arduino Due (ATSAM3X8E)", [this]() { switch_board(BOARD_DUE); }).group("Board")
             .checked([this]() { return m->board.id == BOARD_DUE; });
-        A.add("help", "Keys", [this]() { app.message("nanoemu keys", app.actions().helpText(12)); }).key('?').key(gfx::terminal::KeyF1).group("Help");
+        A.add("help", "Keys", [this]() { app.message("arduinoemu keys", app.actions().helpText(12)); }).key('?').key(gfx::terminal::KeyF1).group("Help");
 
         menu.bar = true;
         menu.menu("File", std::vector<std::string>{"open", "reload", "restart", "-", "quit"})
@@ -785,7 +785,7 @@ public:
     void update_info() {
         std::string st = m->paused ? "[warn][b]⏸ PAUSED[/b][/]" : s_hold ? strf("[good][b]▶ RUN s held x%g[/b][/]", run_speed())
                                                                          : "[good][b]▶ RUNNING[/b][/]";
-        info.text = strf(" [b]NANOEMU[/b] │ %s │ %s (%d bytes) │ %s │ speed %s │ %.0f%% realtime",
+        info.text = strf(" [b]arduinoEmu[/b] │ %s │ %s (%d bytes) │ %s │ speed %s │ %.0f%% realtime",
                          m->board.chip_name, ui::escapeRich(fw_path.empty() ? "(no firmware)" : base_name(fw_path)).c_str(), fw_size, st.c_str(),
                          SPEEDS[speed_i] ? strf("x%g", SPEEDS[speed_i]).c_str() : "max", rate / m->f_cpu * 100);
     }
@@ -1818,7 +1818,7 @@ public:
     }
 
     void print_stats(double el) {
-        fprintf(stderr, "\n--- nanoemu: %.3f s simulated in %.3f s (%.1fx realtime), %llu instructions\n",
+        fprintf(stderr, "\n--- arduinoemu: %.3f s simulated in %.3f s (%.1fx realtime), %llu instructions\n",
                 m->cycles / m->f_cpu, el, el > 0 ? m->cycles / m->f_cpu / el : 0.0, (unsigned long long)m->instrs);
         if (!m->event.empty()) fprintf(stderr, "--- %s\n", m->event.c_str());
         MemInfo mi = mem_info();

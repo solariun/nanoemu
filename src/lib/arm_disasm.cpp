@@ -1,11 +1,11 @@
-// nanoemu - Thumb / Thumb-2 disassembly (UAL syntax) for the debugger's CODE panel.
+// arduinoEmu - Thumb / Thumb-2 disassembly (UAL syntax) for the debugger's CODE panel.
 // SPDX-License-Identifier: MIT
-#include "nanoemu/arm_cpu.h"
+#include "arduinoemu/arm_cpu.h"
 
 #include <cstdarg>
 #include <cstdio>
 
-namespace nanoemu {
+namespace arduinoemu {
 namespace arm {
 
 static const char *const REG[16] = {"r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "sp", "lr", "pc"};
@@ -298,4 +298,4 @@ int disasm_thumb(Cpu &cpu, uint32_t a, std::string &out) {
 }
 
 } // namespace arm
-} // namespace nanoemu
+} // namespace arduinoemu

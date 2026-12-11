@@ -1,12 +1,12 @@
-// nanoemu - the ARM Cortex-M core (ARMv6-M / ARMv7-M Thumb and Thumb-2), NVIC, SysTick and SCB.
+// arduinoEmu - the ARM Cortex-M core (ARMv6-M / ARMv7-M Thumb and Thumb-2), NVIC, SysTick and SCB.
 // Reference: ARMv7-M Architecture Reference Manual (DDI 0403E), ARMv6-M (DDI 0419E).
 // SPDX-License-Identifier: MIT
-#include "nanoemu/arm_cpu.h"
+#include "arduinoemu/arm_cpu.h"
 
 #include <cstdio>
 #include <cstring>
 
-namespace nanoemu {
+namespace arduinoemu {
 namespace arm {
 
 static const uint32_t SCS_BASE = 0xE000E000, SCS_END = 0xE000F000;
@@ -1127,4 +1127,4 @@ void Cpu::exec32(uint16_t h1, uint16_t h2) {
 }
 
 } // namespace arm
-} // namespace nanoemu
+} // namespace arduinoemu

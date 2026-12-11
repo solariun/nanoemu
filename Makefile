@@ -1,9 +1,9 @@
-# nanoemu - Arduino Nano / Mega / ATtiny2313 / Zero / Due emulator with a terminal debugger (C++11; UI: Graphicx).
+# arduinoEmu - Arduino Nano / Mega / ATtiny2313 / Zero / Due emulator with a terminal debugger (C++11; UI: Graphicx).
 #
-#   make            nanoemu (and build/lib/libnanoemu.a, build/lib/libgraphicx.a); first fetches /
+#   make            arduinoemu (and build/lib/libarduinoemu.a, build/lib/libgraphicx.a); first fetches /
 #                   updates the submodules (recursively): make UPDATE=0 leaves them alone
-#   make lib        build/lib/libnanoemu.a only: the machines as a library (headers in include/nanoemu)
-#   make test       build and run tests/test_nanoemu (offscreen UI tests included)
+#   make lib        build/lib/libarduinoemu.a only: the machines as a library (headers in include/arduinoemu)
+#   make test       build and run tests/test_arduinoemu (offscreen UI tests included)
 #   make examples   rebuild the example firmware (needs arduino-cli with the arduino:avr core)
 #   make logos      regenerate logos/ from tools/logo.cpp
 #   make clean
@@ -41,14 +41,14 @@ endif
 GFX_SRCS := $(wildcard $(GRAPHICX)/src/*.cpp)
 GFX_OBJS := $(patsubst $(GRAPHICX)/src/%.cpp,build/gfx/%.o,$(GFX_SRCS))
 LIB_GFX  := build/lib/libgraphicx.a
-HEADERS  := $(wildcard src/*.h) $(wildcard include/nanoemu/*.h)
+HEADERS  := $(wildcard src/*.h) $(wildcard include/arduinoemu/*.h)
 LIB_SRCS := $(wildcard src/lib/*.cpp)
 LIB_OBJS := $(patsubst src/lib/%.cpp,build/lib/obj/%.o,$(LIB_SRCS))
-LIB_NANO := build/lib/libnanoemu.a
+LIB_NANO := build/lib/libarduinoemu.a
 
 .PHONY: all lib test examples clean
 
-all: nanoemu
+all: arduinoemu
 
 lib: $(LIB_NANO)
 
@@ -70,12 +70,12 @@ $(LIB_GFX): $(GFX_OBJS)
 	rm -f $@
 	ar rcs $@ $^
 
-nanoemu: nanoemu.cpp $(HEADERS) $(LIB_NANO) $(LIB_GFX)
-	$(CXX) $(NANO_FLAGS) $(CXXFLAGS) -o $@ nanoemu.cpp $(LIB_NANO) $(LIB_GFX) $(LIBS)
+arduinoemu: arduinoemu.cpp $(HEADERS) $(LIB_NANO) $(LIB_GFX)
+	$(CXX) $(NANO_FLAGS) $(CXXFLAGS) -o $@ arduinoemu.cpp $(LIB_NANO) $(LIB_GFX) $(LIBS)
 
-bin/test_nanoemu: tests/test_nanoemu.cpp $(HEADERS) $(LIB_NANO) $(LIB_GFX)
+bin/test_arduinoemu: tests/test_arduinoemu.cpp $(HEADERS) $(LIB_NANO) $(LIB_GFX)
 	@mkdir -p bin
-	$(CXX) $(NANO_FLAGS) $(CXXFLAGS) -o $@ tests/test_nanoemu.cpp $(LIB_NANO) $(LIB_GFX) $(LIBS)
+	$(CXX) $(NANO_FLAGS) $(CXXFLAGS) -o $@ tests/test_arduinoemu.cpp $(LIB_NANO) $(LIB_GFX) $(LIBS)
 
 bin/test_thumb: tests/test_thumb.cpp tests/thumb_cases.h $(HEADERS) $(LIB_NANO)
 	@mkdir -p bin
@@ -91,10 +91,10 @@ bin/api_example: examples/api/two_boards.cpp $(LIB_NANO)
 	@mkdir -p bin
 	$(CXX) $(LIB_FLAGS) $(CXXFLAGS) -o $@ examples/api/two_boards.cpp $(LIB_NANO)
 
-test: bin/test_nanoemu bin/test_thumb bin/test_hostile bin/api_example
+test: bin/test_arduinoemu bin/test_thumb bin/test_hostile bin/api_example
 	./bin/test_thumb
 	./bin/test_hostile
-	./bin/test_nanoemu
+	./bin/test_arduinoemu
 	./bin/api_example examples/blink/blink.elf examples/zero/zero.elf examples/due/due.elf
 
 # Rebuild the example firmware (needs arduino-cli with the arduino:avr core)
@@ -112,6 +112,6 @@ logos: bin/logo
 	./bin/logo logos
 
 clean:
-	rm -rf nanoemu bin build
+	rm -rf arduinoemu bin build
 
 -include $(GFX_OBJS:.o=.d) $(LIB_OBJS:.o=.d)

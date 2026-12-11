@@ -1,17 +1,17 @@
-// nanoemu - the ATSAMD21G18A on the Arduino Zero: PORT, SERCOM USART, TC3..5, TCC0..2, ADC, DAC, EIC, and the
+// arduinoEmu - the ATSAMD21G18A on the Arduino Zero: PORT, SERCOM USART, TC3..5, TCC0..2, ADC, DAC, EIC, and the
 // clock / power registers the Arduino core polls (they report ready at once). Peripherals run from the 48 MHz
 // GCLK0, as the core sets them up. Events (timer edges, UART bits, ADC results) are scheduled, not polled.
 // Reference: SAM D21 datasheet (DS40001882), ArduinoCore-samd 1.8.x.
 // SPDX-License-Identifier: MIT
-#include "nanoemu/arm_machine.h"
-#include "nanoemu/boards.h"
+#include "arduinoemu/arm_machine.h"
+#include "arduinoemu/boards.h"
 
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
 
-namespace nanoemu {
+namespace arduinoemu {
 
 namespace {
 
@@ -823,4 +823,4 @@ public:
 
 std::unique_ptr<Machine> make_samd21(const Options &o) { return std::unique_ptr<Machine>(new Samd21(o)); }
 
-} // namespace nanoemu
+} // namespace arduinoemu

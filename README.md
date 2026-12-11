@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="logos/nanoemu-logo-on-dark.svg">
-    <img alt="nanoemu" src="logos/nanoemu-logo-on-light.svg" width="440">
+    <source media="(prefers-color-scheme: dark)" srcset="logos/arduinoemu-logo-on-dark.svg">
+    <img alt="arduinoEmu" src="logos/arduinoemu-logo-on-light.svg" width="440">
   </picture>
 </p>
 
@@ -16,15 +16,15 @@ Strict C++11, no third-party libraries. The interface is built with [Graphicx](h
 widgets (a git submodule). The emulated boards are a **library** you can use from your own program (see
 [Use the boards from your program](#use-the-boards-from-your-program)).
 
-![nanoemu running the demo sketch](docs/img/nanoemu.png)
+![arduinoEmu running the demo sketch](docs/img/arduinoemu.png)
 
 ## Build
 
 ```bash
-git clone --recursive https://github.com/solariun/nanoemu.git
-cd nanoemu
-make            # fetches / updates the submodules first, then builds ./nanoemu
-make lib        # only the library: build/lib/libnanoemu.a (needs no Graphicx)
+git clone --recursive https://github.com/solariun/arduinoEmu.git
+cd arduinoemu
+make            # fetches / updates the submodules first, then builds ./arduinoemu
+make lib        # only the library: build/lib/libarduinoemu.a (needs no Graphicx)
 make test       # the self-tests (ARM core, malformed files, emulator, scope maths, the UI offscreen, the library)
 ```
 
@@ -39,22 +39,22 @@ macOS and Linux. Use a terminal of at least 110×34; 180×50 or larger looks bes
 ## Run
 
 ```bash
-./nanoemu examples/demo/demo.elf              # Nano: the demo sketch
-./nanoemu examples/mega/mega.elf              # Mega 2560: picked from the .elf by itself
-./nanoemu examples/attiny2313/tiny.elf        # ATtiny2313: also picked from the .elf
-./nanoemu examples/zero/zero.elf              # Arduino Zero (ARM): picked from the .elf
-./nanoemu examples/due/due.bin                # Arduino Due: a .bin takes its board from due.elf beside it
-./nanoemu --mcu mega firmware.hex             # a .hex with no .elf beside it: say which board
-./nanoemu --freq 20M firm.elf                 # a clock other than 16 MHz (the firmware's F_CPU)
-./nanoemu -b loop sketch.ino.elf              # stop when loop() is reached
-./nanoemu -b main.ino:42 -b 0x1a4 firm.elf    # breakpoints by file:line or byte address
-./nanoemu -w fade -w presses:u32 demo.elf     # watch variables from the start
-./nanoemu --serial firm.hex                   # no UI: real time, serial ↔ stdin/stdout, Ctrl-C stops
-./nanoemu -c --speed 0 -H 5 firm.hex          # the same as fast as possible, stop after 5 simulated s
-./nanoemu -H 2 -i "ping" firm.hex             # headless: 2 s simulated, serial → stdout (good for CI)
+./arduinoemu examples/demo/demo.elf              # Nano: the demo sketch
+./arduinoemu examples/mega/mega.elf              # Mega 2560: picked from the .elf by itself
+./arduinoemu examples/attiny2313/tiny.elf        # ATtiny2313: also picked from the .elf
+./arduinoemu examples/zero/zero.elf              # Arduino Zero (ARM): picked from the .elf
+./arduinoemu examples/due/due.bin                # Arduino Due: a .bin takes its board from due.elf beside it
+./arduinoemu --mcu mega firmware.hex             # a .hex with no .elf beside it: say which board
+./arduinoemu --freq 20M firm.elf                 # a clock other than 16 MHz (the firmware's F_CPU)
+./arduinoemu -b loop sketch.ino.elf              # stop when loop() is reached
+./arduinoemu -b main.ino:42 -b 0x1a4 firm.elf    # breakpoints by file:line or byte address
+./arduinoemu -w fade -w presses:u32 demo.elf     # watch variables from the start
+./arduinoemu --serial firm.hex                   # no UI: real time, serial ↔ stdin/stdout, Ctrl-C stops
+./arduinoemu -c --speed 0 -H 5 firm.hex          # the same as fast as possible, stop after 5 simulated s
+./arduinoemu -H 2 -i "ping" firm.hex             # headless: 2 s simulated, serial → stdout (good for CI)
 ```
 
-`./nanoemu -h` lists every option.
+`./arduinoemu -h` lists every option.
 
 ## Boards
 
@@ -114,7 +114,7 @@ The board becomes the 20-pin DIP. The PINS panel and the scope name the pins D0.
 
 Emulated: GPIO and pull-ups on every pin, the USART on PD0/PD1, INT0/INT1 on PD2/PD3, PWM on OC0A, OC0B, OC1A and
 OC1B, and pin-change interrupts on PB0..PB7. RESET, XTAL, T0, ICP, AIN and USI are not emulated, so those pins are
-plain GPIO. PA2 is the reset pin unless the RSTDISBL fuse is set; nanoemu treats it as GPIO.
+plain GPIO. PA2 is the reset pin unless the RSTDISBL fuse is set; arduinoEmu treats it as GPIO.
 
 ![ATtiny2313 running examples/attiny2313](docs/img/attiny2313.png)
 
@@ -224,12 +224,12 @@ On the ATmega328P, `--ram 8K` and `--flash 64K` (or `128K`) give it more memory 
 
 ## Getting firmware
 
-nanoemu does not need a compiler: build with the Arduino tools.
+arduinoEmu does not need a compiler: build with the Arduino tools.
 
 - **Arduino IDE:** choose the board, then *Sketch → Export Compiled Binary*; load the `.elf` or `.hex` from `build/`.
 - **arduino-cli:** `arduino-cli compile --fqbn arduino:avr:nano --output-dir out sketch/` (or
   `arduino:avr:mega:cpu=atmega2560`, `arduino:samd:arduino_zero_native`, `arduino:sam:arduino_due_x`), then
-  `./nanoemu out/sketch.ino.elf`. The Zero and Due cores are `arduino-cli core install arduino:samd arduino:sam`
+  `./arduinoemu out/sketch.ino.elf`. The Zero and Due cores are `arduino-cli core install arduino:samd arduino:sam`
   (about 215 MB with their ARM compiler).
 
 Load the `.elf` when you can: it gives the source view, the Locals, the memory map and the variable names. A `.hex`
@@ -250,7 +250,7 @@ native avr-gcc (binutils 2.43, gcc 14.2, avr-libc 2.2.1) into `~/.local/avr`, wh
 
 ## Use the boards from your program
 
-Every board is a `nanoemu::Machine`. Your program asks for one, loads firmware into it, runs it for as long as it
+Every board is a `arduinoemu::Machine`. Your program asks for one, loads firmware into it, runs it for as long as it
 likes, and reads or drives what a test bench would: serial bytes, pin levels and their history, analog inputs, memory.
 There are no global variables, so any number of boards can run side by side (two boards wired by their serial ports,
 say).
@@ -265,10 +265,10 @@ flowchart LR
 ```
 
 ```cpp
-#include "nanoemu/machine.h"
+#include "arduinoemu/machine.h"
 
 int main() {
-    std::unique_ptr<nanoemu::Machine> m = nanoemu::create_machine(nanoemu::BOARD_DUE);
+    std::unique_ptr<arduinoemu::Machine> m = arduinoemu::create_machine(arduinoemu::BOARD_DUE);
     std::string err;
     int size;
     if (!m->load("examples/due/due.elf", err, size)) return 1;
@@ -280,21 +280,21 @@ int main() {
 }
 ```
 
-Build it with `make lib`, then `c++ -std=c++11 -Iinclude my.cpp build/lib/libnanoemu.a`.
+Build it with `make lib`, then `c++ -std=c++11 -Iinclude my.cpp build/lib/libarduinoemu.a`.
 `examples/api/two_boards.cpp` runs a Nano, a Zero and a Due in one process (`make bin/api_example`).
-`include/nanoemu/machine.h` lists the whole interface; `include/nanoemu/arm_cpu.h` is the Cortex-M core alone, for
+`include/arduinoemu/machine.h` lists the whole interface; `include/arduinoemu/arm_cpu.h` is the Cortex-M core alone, for
 a chip of your own (implement `arm::Bus`).
 
 ## Code layout
 
 | File | |
 |---|---|
-| `nanoemu.cpp` | `main`: options, picking the board, the run modes |
-| `include/nanoemu/`, `src/lib/` | **the library**: `machine.h` (the API), `avr.h` (Nano, Mega, ATtiny2313), `arm_cpu.h` (Cortex-M0+/M3), `arm_machine.h`, `samd21.cpp` (Zero), `sam3x.cpp` (Due), `debug_info.h` (ELF symbols, lines), `dwarf.h` (variables, call frames) |
+| `arduinoemu.cpp` | `main`: options, picking the board, the run modes |
+| `include/arduinoemu/`, `src/lib/` | **the library**: `machine.h` (the API), `avr.h` (Nano, Mega, ATtiny2313), `arm_cpu.h` (Cortex-M0+/M3), `arm_machine.h`, `samd21.cpp` (Zero), `sam3x.cpp` (Due), `debug_info.h` (ELF symbols, lines), `dwarf.h` (variables, call frames) |
 | `src/scope.h` | sampling, FFT, triggers, measurements |
 | `src/watch.h` | watched variables |
 | `src/debugger.h` | the Graphicx interface and the real-time, headless and serial loops |
-| `tests/test_nanoemu.cpp`, `tests/test_thumb.cpp`, `tests/test_hostile.cpp` | the self-tests (the Thumb cases come from `tools/gen_thumb_tests.py`, the malformed files in `tests/hostile/` from `tools/gen_hostile.py`) |
+| `tests/test_arduinoemu.cpp`, `tests/test_thumb.cpp`, `tests/test_hostile.cpp` | the self-tests (the Thumb cases come from `tools/gen_thumb_tests.py`, the malformed files in `tests/hostile/` from `tools/gen_hostile.py`) |
 | `tools/logo.cpp` | generates `logos/` (`make logos`) |
 
 [spec.md](spec.md) describes the design and keeps the change log.

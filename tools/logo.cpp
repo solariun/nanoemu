@@ -1,10 +1,10 @@
 // ============================================================================
-//  nanoemu - logo set generator (C++11, no libraries beyond Graphicx).
+//  arduinoEmu - logo set generator (C++11, no libraries beyond Graphicx).
 // ----------------------------------------------------------------------------
 //  File:   tools/logo.cpp
 //
-//  Defines the nanoemu mark (a landscape DIP chip with a square pulse turning
-//  into one sine cycle inside) and the "nanoemu" wordmark (geometric strokes,
+//  Defines the arduinoemu mark (a landscape DIP chip with a square pulse turning
+//  into one sine cycle inside) and the "arduinoEmu" wordmark (geometric strokes,
 //  no font) once, as monoline geometry: line segments and circular arcs with
 //  one stroke width, round caps and joins.  From that geometry it writes
 //  every SVG (stroked paths, linearGradient for the trace) and rasterises
@@ -378,17 +378,24 @@ WordParams wordParams() {
     return p;
 }
 
-// "nanoemu" with its baseline at y = 0 and the first stem's centre line at
+// "arduinoEmu" with its baseline at y = 0 and the first stem's centre line at
 // x = 0.  Returns the advance (x of the last stroke's centre line).
 double buildWord(Layer& L, const WordParams& p) {
     const double xh = p.xh, r = xh / 2;
     const double a = 0.45 * xh;   // n / u arch radius
     const double b = 0.355 * xh;  // m arch radius
+    const double asc = 1.45 * xh;   // d's ascender and E's cap height
+    const double rs = 0.40 * xh;    // r's shoulder radius
+    const double ew = 0.72 * xh;    // E's arm length (the middle arm is shorter)
+    const double dot = xh + 1.9 * p.W;   // i's dot centre above the baseline
+    // roundL / roundR: the glyph's side is a curve or open (narrower gap) rather than a stem
     struct G { char ch; bool roundL, roundR; };
-    const G glyphs[7] = {{'n', false, false}, {'a', true, false}, {'n', false, false}, {'o', true, true},
-                         {'e', true, true},   {'m', false, false}, {'u', false, false}};
+    const G glyphs[] = {{'a', true, false}, {'r', false, true}, {'d', true, false}, {'u', false, false},
+                        {'i', false, false}, {'n', false, false}, {'o', true, true}, {'E', false, true},
+                        {'m', false, false}, {'u', false, false}};
+    const int count = (int)(sizeof glyphs / sizeof glyphs[0]);
     double x = 0;
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < count; ++i) {
         const G& g = glyphs[i];
         if (i > 0) {
             double gap = (glyphs[i - 1].roundR ? p.round : p.straight) + (g.roundL ? p.round : p.straight);
@@ -429,6 +436,28 @@ double buildWord(Layer& L, const WordParams& p) {
                 L.prims.push_back(seg(x, -r, x + 2 * r, -r));
                 L.prims.push_back(arc(x + r, -r, r, 0, -315));  // over the top, round to the lower right
                 wdt = 2 * r;
+                break;
+            case 'r':
+                L.prims.push_back(seg(x, 0, x, -xh));
+                L.prims.push_back(arc(x + rs, -xh + rs, rs, 180, 90));   // the shoulder, from the stem to the top
+                wdt = rs;
+                break;
+            case 'd':
+                L.prims.push_back(arc(x + r, -r, r, 0, 360));
+                L.prims.push_back(seg(x + 2 * r, -asc, x + 2 * r, 0));
+                wdt = 2 * r;
+                break;
+            case 'i':
+                L.prims.push_back(seg(x, 0, x, -xh));
+                L.prims.push_back(seg(x, -dot, x, -dot));   // a round cap alone: the dot
+                wdt = 0;
+                break;
+            case 'E':
+                L.prims.push_back(seg(x, 0, x, -asc));
+                L.prims.push_back(seg(x, -asc, x + ew, -asc));
+                L.prims.push_back(seg(x, -asc / 2, x + 0.85 * ew, -asc / 2));
+                L.prims.push_back(seg(x, 0, x + ew, 0));
+                wdt = ew;
                 break;
         }
         x += wdt;
@@ -789,8 +818,8 @@ std::string svg(const Scene& s, int pxW, int pxH) {
         }
     }
     o << "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" << pxW << "\" height=\"" << pxH << "\" viewBox=\"0 0 "
-      << num(s.w) << " " << num(s.h) << "\" role=\"img\" aria-label=\"nanoemu\">\n";
-    o << "  <title>nanoemu</title>\n";
+      << num(s.w) << " " << num(s.h) << "\" role=\"img\" aria-label=\"arduinoEmu\">\n";
+    o << "  <title>arduinoEmu</title>\n";
     if (!defs.str().empty()) o << "  <defs>\n" << defs.str() << "  </defs>\n";
     o << body.str() << "</svg>\n";
     return o.str();
@@ -913,11 +942,11 @@ int main(int argc, char** argv) {
         double sc = 420 / (x1 - x0);
         place(mark, mk, 256 - (x0 + x1) / 2 * sc, 256 - (y0 + y1) / 2 * sc, sc);
     }
-    emit("nanoemu-mark", mark, 1024, 512);
+    emit("arduinoemu-mark", mark, 1024, 512);
 
     Scene iconDark = icon(true, m, 512, 112, 340), iconLight = icon(false, m, 512, 112, 340);
-    emit("nanoemu-icon-dark", iconDark, 1024, 512);
-    emit("nanoemu-icon-light", iconLight, 1024, 512);
+    emit("arduinoemu-icon-dark", iconDark, 1024, 512);
+    emit("arduinoemu-icon-light", iconLight, 1024, 512);
 
     // favicon: simplified mark on the dark rounded square
     Scene fav = icon(true, faviconParams(), 32, 7, 27);
@@ -931,18 +960,18 @@ int main(int argc, char** argv) {
     const double pad = 64;
     Scene lkDark = framed(lockup(onDark), pad), lkLight = framed(lockup(onLight), pad);
     Scene lkMonoW = framed(lockup(monoWhite), pad), lkMonoB = framed(lockup(monoBlack), pad);
-    emit("nanoemu-logo-on-dark", lkDark, 1600);
-    emit("nanoemu-logo-on-light", lkLight, 1600);
-    emit("nanoemu-logo-mono-white", lkMonoW, 1600);
-    emit("nanoemu-logo-mono-black", lkMonoB, 1600);
+    emit("arduinoemu-logo-on-dark", lkDark, 1600);
+    emit("arduinoemu-logo-on-light", lkLight, 1600);
+    emit("arduinoemu-logo-mono-white", lkMonoW, 1600);
+    emit("arduinoemu-logo-mono-black", lkMonoB, 1600);
 
     Scene stDark = framed(stacked(onDark), pad), stLight = framed(stacked(onLight), pad);
-    emit("nanoemu-stacked-on-dark", stDark, 960);
-    emit("nanoemu-stacked-on-light", stLight, 960);
+    emit("arduinoemu-stacked-on-dark", stDark, 960);
+    emit("arduinoemu-stacked-on-light", stLight, 960);
 
     Scene bnDark = banner(true), bnLight = banner(false);
-    emit("nanoemu-banner-dark", bnDark, 1280);
-    emit("nanoemu-banner-light", bnLight, 1280);
+    emit("arduinoemu-banner-dark", bnDark, 1280);
+    emit("arduinoemu-banner-light", bnLight, 1280);
 
     // terminal versions: the on-dark lockup on the dark background, 100 columns
     std::string txt;
@@ -954,12 +983,12 @@ int main(int argc, char** argv) {
         o.style = gfx::Style::Ascii;
         o.columns = 100;
         txt = gfx::render(gi, o);
-        writeFile("nanoemu-logo.txt", txt);
+        writeFile("arduinoemu-logo.txt", txt);
         gfx::Options b;
         b.style = gfx::Style::Blocks;
         b.colorMode = gfx::ColorMode::TrueColor;
         b.columns = 100;
-        writeFile("nanoemu-logo.ans", gfx::render(gi, b));
+        writeFile("arduinoemu-logo.ans", gfx::render(gi, b));
     }
 
     // contact sheet
@@ -976,18 +1005,18 @@ int main(int argc, char** argv) {
     const Col lblD = kInkDark, lblL = kInkLight;
     double L = 56, G = 22, cw = (sh.w - 2 * L - G) / 2, qw = (cw - G) / 2;
     double y = 172, rh = 300;
-    tile(sh, L, y, cw, rh, tileDark, "nanoemu-logo-on-dark", lblD);
+    tile(sh, L, y, cw, rh, tileDark, "arduinoemu-logo-on-dark", lblD);
     fitInto(sh, lkDark, L + cw / 2, y + rh / 2 - 12, cw - 120, rh - 100);
-    tile(sh, L + cw + G, y, cw, rh, kBgLight, "nanoemu-logo-on-light", lblL);
+    tile(sh, L + cw + G, y, cw, rh, kBgLight, "arduinoemu-logo-on-light", lblL);
     fitInto(sh, lkLight, L + cw + G + cw / 2, y + rh / 2 - 12, cw - 120, rh - 100);
     y += rh + G;
     {
         Layer g = rrect(L, y, cw, rh, 16, linear(hex(0xFF7A1A), hex(0x8B5CF6), L, y, L + cw, y + rh));
         sh.layers.push_back(g);
-        sh.layers.push_back(textLayer("nanoemu-logo-mono-white", L + 18, y + rh - 30, 2, kInkDark, 0.9));
+        sh.layers.push_back(textLayer("arduinoemu-logo-mono-white", L + 18, y + rh - 30, 2, kInkDark, 0.9));
         fitInto(sh, lkMonoW, L + cw / 2, y + rh / 2 - 12, cw - 120, rh - 100);
     }
-    tile(sh, L + cw + G, y, cw, rh, kBgLight, "nanoemu-logo-mono-black", lblL);
+    tile(sh, L + cw + G, y, cw, rh, kBgLight, "arduinoemu-logo-mono-black", lblL);
     fitInto(sh, lkMonoB, L + cw + G + cw / 2, y + rh / 2 - 12, cw - 120, rh - 100);
     y += rh + G;
     tile(sh, L, y, qw, rh, tileDark, "stacked-on-dark", lblD);
@@ -1005,13 +1034,13 @@ int main(int argc, char** argv) {
     fitInto(sh, fav, x4 + qw * 0.86, y + rh / 2 - 16, 32, 32);
     y += rh + G;
     double bh = 340;
-    tile(sh, L, y, cw, bh, tileDark, "nanoemu-banner-dark - 1280x640", lblD);
+    tile(sh, L, y, cw, bh, tileDark, "arduinoemu-banner-dark - 1280x640", lblD);
     fitInto(sh, bnDark, L + cw / 2, y + bh / 2 - 14, cw - 80, bh - 70);
-    tile(sh, L + cw + G, y, cw, bh, kBgLight, "nanoemu-banner-light", lblL);
+    tile(sh, L + cw + G, y, cw, bh, kBgLight, "arduinoemu-banner-light", lblL);
     fitInto(sh, bnLight, L + cw + G + cw / 2, y + bh / 2 - 14, cw - 80, bh - 70);
     y += bh + G;
     double th = sh.h - y - 40;
-    tile(sh, L, y, cw, th, tileDark, "nanoemu-logo.txt (also .ans in truecolor)", lblD);
+    tile(sh, L, y, cw, th, tileDark, "arduinoemu-logo.txt (also .ans in truecolor)", lblD);
     {
         std::vector<std::string> lines;
         std::istringstream in(txt);
@@ -1048,7 +1077,7 @@ int main(int argc, char** argv) {
         }
     }
     Img sheet = raster(sh, 1600, 1800);
-    writePng(outDir + "/nanoemu-logo-sheet.png", sheet);
+    writePng(outDir + "/arduinoemu-logo-sheet.png", sheet);
     std::cout << "logo: wrote " << outDir << "/\n";
     return 0;
 }

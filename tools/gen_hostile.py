@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# nanoemu - writes tests/hostile/*.elf: malformed ELF files that once crashed or hung the loaders (spec §8.6).
+# arduinoEmu - writes tests/hostile/*.elf: malformed ELF files that once crashed or hung the loaders (spec §8.6).
 # tests/test_hostile.cpp loads each and checks that the load ends with a bounded result.
 #   python3 tools/gen_hostile.py [out_dir]
 import struct, sys

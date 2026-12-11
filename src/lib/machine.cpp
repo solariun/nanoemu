@@ -1,7 +1,7 @@
-// nanoemu - what every board shares: the board table, firmware files, the pin history.
+// arduinoEmu - what every board shares: the board table, firmware files, the pin history.
 // SPDX-License-Identifier: MIT
-#include "nanoemu/machine.h"
-#include "nanoemu/boards.h"
+#include "arduinoemu/machine.h"
+#include "arduinoemu/boards.h"
 
 #include <algorithm>
 #include <cctype>
@@ -10,7 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 
-namespace nanoemu {
+namespace arduinoemu {
 
 static const uint32_t ELF_MACHINE_ARM = 40;
 static const uint32_t DUE_FLASH = 0x80000, DUE_FLASH_END = 0x100000;
@@ -282,4 +282,4 @@ std::unique_ptr<Machine> create_machine(Board b, const Options &o) {
     }
 }
 
-} // namespace nanoemu
+} // namespace arduinoemu

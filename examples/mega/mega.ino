@@ -1,4 +1,4 @@
-// nanoemu Mega example: Arduino Mega 2560 peripherals the Nano does not have
+// arduinoEmu Mega example: Arduino Mega 2560 peripherals the Nano does not have
 // (Timers 3..5, ADC8..15, INT4 on D2 and INT0 on D21, ports A..L), a table in
 // far flash read with ELPM, and a few locals / structs for the Locals view.
 #include <avr/pgmspace.h>

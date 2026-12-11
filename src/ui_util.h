@@ -1,8 +1,8 @@
-// nanoemu - what the front end (debugger, scope, watches, the program and its tests) shares beyond the library:
+// arduinoEmu - what the front end (debugger, scope, watches, the program and its tests) shares beyond the library:
 // the POSIX headers for the terminal and the pseudo-terminal, a monotonic clock, and the library's text helpers.
 // Header-only, included by one translation unit per program.
-#ifndef NANOEMU_UI_UTIL_H
-#define NANOEMU_UI_UTIL_H
+#ifndef ARDUINOEMU_UI_UTIL_H
+#define ARDUINOEMU_UI_UTIL_H
 
 #define _XOPEN_SOURCE_EXTENDED 1
 #define _DARWIN_C_SOURCE 1
@@ -34,10 +34,10 @@
 #include <pty.h>
 #endif
 
-#include "nanoemu/util.h"
+#include "arduinoemu/util.h"
 
-using nanoemu::detail::strf;
-using nanoemu::detail::fmt_time;
+using arduinoemu::detail::strf;
+using arduinoemu::detail::fmt_time;
 
 static inline double mono() {
     timespec ts;

@@ -1,12 +1,12 @@
-// nanoemu - the variable viewer's model: watched variables (a symbol from the .elf or a RAM address) with a
+// arduinoEmu - the variable viewer's model: watched variables (a symbol from the .elf or a RAM address) with a
 // type, their live value as text and as a number, writes from the UI, and a ValueLog of every value the
 // firmware stored, recorded through the machine's write hook (each write to one of the variable's bytes), which
 // the scope draws as an analog channel. Header-only, after scope.h.
-#ifndef NANOEMU_WATCH_H
-#define NANOEMU_WATCH_H
+#ifndef ARDUINOEMU_WATCH_H
+#define ARDUINOEMU_WATCH_H
 
 #include "scope.h"
-#include "nanoemu/debug_info.h"
+#include "arduinoemu/debug_info.h"
 
 enum WType { W_AUTO, W_U8, W_I8, W_U16, W_I16, W_U32, W_I32, W_F32, W_HEX, W_STR, NWTYPES };
 static const char *const WTYPE_NAME[NWTYPES] = {"auto", "u8", "i8", "u16", "i16", "u32", "i32", "float", "hex", "str"};
@@ -36,15 +36,15 @@ struct Watch {
     }
     bool numeric() const { WType t = eff(); return t != W_HEX && t != W_STR; }
     bool inside(uint32_t a) const { return a >= addr && a < addr + std::max(size, width()); }
-    bool valid(const nanoemu::Machine &m) const { return addr >= m.ram_start && addr + width() <= m.ram_end; }
+    bool valid(const arduinoemu::Machine &m) const { return addr >= m.ram_start && addr + width() <= m.ram_end; }
 
-    uint32_t raw(const nanoemu::Machine &m) const {
+    uint32_t raw(const arduinoemu::Machine &m) const {
         uint32_t v = 0;
         for (int i = 0; i < width() && i < 4; i++) v |= (uint32_t)m.peek(addr + i) << (8 * i);
         return v;
     }
     // the value as a number (NaN for hex / str)
-    double value(const nanoemu::Machine &m) const {
+    double value(const arduinoemu::Machine &m) const {
         if (!valid(m)) return NAN;
         uint32_t v = raw(m);
         switch (eff()) {
@@ -58,7 +58,7 @@ struct Watch {
         default: return NAN;
         }
     }
-    std::string text(const nanoemu::Machine &m) const {
+    std::string text(const arduinoemu::Machine &m) const {
         if (!valid(m)) return "(outside RAM)";
         WType t = eff();
         if (t == W_HEX) {
@@ -92,7 +92,7 @@ struct Watch {
 };
 
 // Parses "name", "name:type", "0x1A0", "0x1A0:u16", "0x1A0:4" (4 bytes, hex) into a watch.
-inline bool parse_watch(const std::string &spec, const nanoemu::DebugInfo &dbg, const nanoemu::Machine &m, Watch &w, std::string &err) {
+inline bool parse_watch(const std::string &spec, const arduinoemu::DebugInfo &dbg, const arduinoemu::Machine &m, Watch &w, std::string &err) {
     std::string s = spec, ty;
     while (!s.empty() && isspace((unsigned char)s[0])) s.erase(0, 1);
     while (!s.empty() && isspace((unsigned char)s[s.size() - 1])) s.erase(s.size() - 1);
@@ -112,9 +112,9 @@ inline bool parse_watch(const std::string &spec, const nanoemu::DebugInfo &dbg, 
         }
         w.addr = (uint32_t)a;
         w.size = 1;
-        w.name = strf(m.board.arch == nanoemu::ARCH_ARM ? "0x%08X" : "0x%04X", (unsigned)a);
+        w.name = strf(m.board.arch == arduinoemu::ARCH_ARM ? "0x%08X" : "0x%04X", (unsigned)a);
     } else {
-        const nanoemu::Symbol *found = 0;
+        const arduinoemu::Symbol *found = 0;
         for (size_t k = 0; k < dbg.objs.size() && !found; k++)
             if (dbg.objs[k].name == s) found = &dbg.objs[k];
         for (size_t k = 0; k < dbg.objs.size() && !found; k++) { // "count" finds "loop()::count" and "count.0"
@@ -151,11 +151,11 @@ inline bool parse_watch(const std::string &spec, const nanoemu::DebugInfo &dbg, 
 
 // Writes a value typed in the UI ("42", "-3", "0x1F", "1.5") into the variable's bytes.
 // A write from the UI goes through the machine's write hook too, so the variable's log records it.
-inline void poke_watched(nanoemu::Machine &m, uint32_t a, uint8_t v) {
+inline void poke_watched(arduinoemu::Machine &m, uint32_t a, uint8_t v) {
     m.poke(a, v);
     if (m.on_watch) m.on_watch(m.watch_ctx, a);
 }
-inline bool write_watch(nanoemu::Machine &m, const Watch &w, const std::string &text, std::string &err) {
+inline bool write_watch(arduinoemu::Machine &m, const Watch &w, const std::string &text, std::string &err) {
     if (!w.valid(m)) { err = "outside RAM"; return false; }
     if (w.eff() == W_STR) {
         for (int i = 0; i < w.width(); i++) poke_watched(m, w.addr + i, i < (int)text.size() ? (uint8_t)text[i] : 0);
@@ -181,9 +181,9 @@ inline bool write_watch(nanoemu::Machine &m, const Watch &w, const std::string &
 class Watches {
 public:
     std::vector<Watch> list;
-    nanoemu::Machine *m = 0;
+    arduinoemu::Machine *m = 0;
 
-    void attach(nanoemu::Machine &mach) {
+    void attach(arduinoemu::Machine &mach) {
         m = &mach;
         m->on_watch = &Watches::hook;
         m->watch_ctx = this;

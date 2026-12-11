@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# nanoemu - regenerates tests/thumb_cases.h: small Thumb / Thumb-2 programs assembled with arm-none-eabi-as
+# arduinoEmu - regenerates tests/thumb_cases.h: small Thumb / Thumb-2 programs assembled with arm-none-eabi-as
 # (Arduino's toolchain), each with its starting registers and the registers, flags and memory it must leave.
 # The test (tests/test_thumb.cpp) needs no assembler: the machine code is in the generated header.
 #   python3 tools/gen_thumb_tests.py [path/to/arm-none-eabi-]

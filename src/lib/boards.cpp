@@ -1,8 +1,8 @@
-// nanoemu - the boards' pin and interrupt names.
+// arduinoEmu - the boards' pin and interrupt names.
 // SPDX-License-Identifier: MIT
-#include "nanoemu/boards.h"
+#include "arduinoemu/boards.h"
 
-namespace nanoemu {
+namespace arduinoemu {
 
 const char *const IRQ_NAMES_328P[26] = {
     "RESET", "INT0", "INT1", "PCINT0", "PCINT1", "PCINT2", "WDT",
@@ -68,4 +68,4 @@ const char *const IRQ_NAMES_DUE[16 + 45] = {
     "TC0", "TC1", "TC2", "TC3", "TC4", "TC5", "TC6", "TC7", "TC8", "PWM", "ADC", "DACC", "DMAC", "UOTGHS", "TRNG",
     "EMAC", "CAN0", "CAN1"};
 
-} // namespace nanoemu
+} // namespace arduinoemu

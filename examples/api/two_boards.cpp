@@ -1,8 +1,8 @@
-// nanoemu library example: two boards in one process, through the public API only (include/nanoemu,
-// build/lib/libnanoemu.a). Each file's .elf picks its board; both run one simulated second side by side,
+// arduinoEmu library example: two boards in one process, through the public API only (include/arduinoemu,
+// build/lib/libarduinoemu.a). Each file's .elf picks its board; both run one simulated second side by side,
 // in 10 ms slices, and the program prints what each one sent on its serial port and how often D13 toggled.
 //   make bin/api_example && ./bin/api_example examples/blink/blink.elf examples/zero/zero.elf
-#include "nanoemu/machine.h"
+#include "arduinoemu/machine.h"
 
 #include <cstdio>
 #include <memory>
@@ -17,11 +17,11 @@ int main(int argc, char **argv) {
         fprintf(stderr, "usage: %s firmware.elf [firmware.elf ...]\n", argv[0]);
         return 2;
     }
-    std::vector<std::unique_ptr<nanoemu::Machine> > boards;
+    std::vector<std::unique_ptr<arduinoemu::Machine> > boards;
     for (int i = 1; i < argc; i++) {
-        int b = nanoemu::elf_board(argv[i]);
-        if (b < 0) { fprintf(stderr, "%s: not an .elf nanoemu knows\n", argv[i]); return 1; }
-        std::unique_ptr<nanoemu::Machine> m = nanoemu::create_machine((nanoemu::Board)b);
+        int b = arduinoemu::elf_board(argv[i]);
+        if (b < 0) { fprintf(stderr, "%s: not an .elf arduinoemu knows\n", argv[i]); return 1; }
+        std::unique_ptr<arduinoemu::Machine> m = arduinoemu::create_machine((arduinoemu::Board)b);
         std::string err;
         int size = 0;
         if (!m->load(argv[i], err, size)) { fprintf(stderr, "%s: %s\n", argv[i], err.c_str()); return 1; }
@@ -32,14 +32,14 @@ int main(int argc, char **argv) {
     std::vector<std::string> serial(boards.size());
     for (double t = SLICE; t <= SECONDS + SLICE / 2; t += SLICE)
         for (size_t k = 0; k < boards.size(); k++) {
-            nanoemu::Machine &m = *boards[k];
+            arduinoemu::Machine &m = *boards[k];
             m.run_until((uint64_t)(t * m.f_cpu));
             serial[k] += m.txout;   // the bytes sent since the last slice
             m.txout.clear();
         }
     int ok = 0;
     for (size_t k = 0; k < boards.size(); k++) {
-        nanoemu::Machine &m = *boards[k];
+        arduinoemu::Machine &m = *boards[k];
         uint64_t edges = m.pcount[LED_PIN];
         std::string first = serial[k].substr(0, serial[k].find('\n'));
         printf("%-18s serial %4zu bytes, first line \"%s\"; D13 %llu edges; %llu instructions\n", m.board.board_name,

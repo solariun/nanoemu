@@ -1,7 +1,7 @@
 #!/bin/sh
 # Optional helper: compile the example sketches (mega/ for the Arduino Mega 2560, zero/ for the Arduino Zero,
 # due/ for the Arduino Due, the rest for the Nano) with arduino-cli (Arduino manages its own toolchain) and drop
-# .hex/.elf/.bin next to each sketch. nanoemu itself does not need any of this.
+# .hex/.elf/.bin next to each sketch. arduinoEmu itself does not need any of this.
 # Requires: arduino-cli + `arduino-cli core install arduino:avr` (arduino:samd and arduino:sam for zero/ and due/;
 # a sketch whose core is not installed is skipped).
 set -e

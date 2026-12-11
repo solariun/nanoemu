@@ -1,16 +1,16 @@
-// nanoemu - the ATSAM3X8E on the Arduino Due: PIO A..D, UART (Serial) and USART0/1/3 (Serial1..3), TC0..TC8,
+// arduinoEmu - the ATSAM3X8E on the Arduino Due: PIO A..D, UART (Serial) and USART0/1/3 (Serial1..3), TC0..TC8,
 // PWM, ADC, DACC, and the clock / flash registers the core polls (they report ready at once). The USB
 // controller has no host: it reports its clock usable and never sees a reset. Events are scheduled, not polled.
 // Reference: SAM3X / SAM3A datasheet (Atmel-11057), ArduinoCore-sam 1.6.x.
 // SPDX-License-Identifier: MIT
-#include "nanoemu/arm_machine.h"
-#include "nanoemu/boards.h"
+#include "arduinoemu/arm_machine.h"
+#include "arduinoemu/boards.h"
 
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
 
-namespace nanoemu {
+namespace arduinoemu {
 
 namespace {
 
@@ -813,4 +813,4 @@ public:
 
 std::unique_ptr<Machine> make_sam3x(const Options &o) { return std::unique_ptr<Machine>(new Sam3x(o)); }
 
-} // namespace nanoemu
+} // namespace arduinoemu

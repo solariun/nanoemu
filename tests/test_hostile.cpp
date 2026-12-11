@@ -1,16 +1,16 @@
-// nanoemu - malformed inputs (spec §8.6). Each one once crashed, hung or exhausted memory in a loader; each must
+// arduinoEmu - malformed inputs (spec §8.6). Each one once crashed, hung or exhausted memory in a loader; each must
 // now end with a bounded result. The ELF files come from tools/gen_hostile.py; the DWARF cases are built here.
 // Run under AddressSanitizer / UndefinedBehaviorSanitizer for the full proof (README "Build").
-#include "nanoemu/machine.h"
-#include "nanoemu/debug_info.h"
-#include "nanoemu/dwarf.h"
-#include "nanoemu/util.h"
+#include "arduinoemu/machine.h"
+#include "arduinoemu/debug_info.h"
+#include "arduinoemu/dwarf.h"
+#include "arduinoemu/util.h"
 #include <cstdio>
 #include <string>
 #include <vector>
 
-using namespace nanoemu;
-using nanoemu::detail::strf;
+using namespace arduinoemu;
+using arduinoemu::detail::strf;
 
 static int checks = 0, failures = 0;
 static void check(bool ok, const std::string &name, const std::string &detail = "") {

@@ -28,21 +28,21 @@ jobs:
 
     - name: Arduino Mega 2560 (picked from the .elf)
       run: |
-        ./nanoemu -H 1.2 examples/mega/mega.elf > out.txt 2> stats.txt
+        ./arduinoemu -H 1.2 examples/mega/mega.elf > out.txt 2> stats.txt
         cat out.txt stats.txt
         grep -q "far table sum = 44" out.txt
         grep -q "D46=.(490Hz,75%)" stats.txt
 
     - name: ATtiny2313 (picked from the .elf)
       run: |
-        ./nanoemu -H 1 examples/attiny2313/tiny.elf > out.txt 2> stats.txt
+        ./arduinoemu -H 1 examples/attiny2313/tiny.elf > out.txt 2> stats.txt
         cat out.txt stats.txt
         grep -q "Hello from ATtiny2313!" out.txt
 
     - name: Arduino Zero (ARM Cortex-M0+, picked from the .elf; the .bin from the .elf beside it)
       run: |
         for f in examples/zero/zero.elf examples/zero/zero.bin; do
-          ./nanoemu -H 0.35 -i "ab" $f > out.txt 2> stats.txt
+          ./arduinoemu -H 0.35 -i "ab" $f > out.txt 2> stats.txt
           cat out.txt stats.txt
           grep -q "echo:b" out.txt
           grep -q "t=100 a0=512 v=1.65 high presses=0" out.txt
@@ -51,7 +51,7 @@ jobs:
 
     - name: Arduino Due (ARM Cortex-M3)
       run: |
-        ./nanoemu -H 0.35 -i "ab" examples/due/due.elf > out.txt 2> stats.txt
+        ./arduinoemu -H 0.35 -i "ab" examples/due/due.elf > out.txt 2> stats.txt
         cat out.txt stats.txt
         grep -q "echo:b" out.txt
         grep -q "t=100 a0=512 v=1.65 high presses=0" out.txt
@@ -60,12 +60,12 @@ jobs:
     - name: Library on its own (no Graphicx)
       run: |
         make lib
-        c++ -std=c++11 -Wall -Wextra -Werror -Iinclude examples/api/two_boards.cpp build/lib/libnanoemu.a -o two_boards
+        c++ -std=c++11 -Wall -Wextra -Werror -Iinclude examples/api/two_boards.cpp build/lib/libarduinoemu.a -o two_boards
         ./two_boards examples/blink/blink.elf examples/zero/zero.elf examples/due/due.elf
 
     - name: Assembly self-test (CPU, UART, timers, ADC, interrupts)
       run: |
-        ./nanoemu -H 1.2 -i "hi" examples/asmtest/asmtest.hex > out.txt 2> stats.txt
+        ./arduinoemu -H 1.2 -i "hi" examples/asmtest/asmtest.hex > out.txt 2> stats.txt
         cat out.txt stats.txt
         grep -q "mul=1356" out.txt
         grep -q "ADC0=0200" out.txt
@@ -74,7 +74,7 @@ jobs:
 
     - name: Arduino sketch (demo.hex + symbols from demo.elf)
       run: |
-        ./nanoemu -H 1.2 -i "ping" examples/demo/demo.hex > out.txt 2> stats.txt
+        ./arduinoemu -H 1.2 -i "ping" examples/demo/demo.hex > out.txt 2> stats.txt
         cat out.txt stats.txt
         grep -q "nanoemu demo - boot" out.txt
         grep -q "PING" out.txt
@@ -83,23 +83,23 @@ jobs:
 
     - name: Breakpoint by source line stops the run
       run: |
-        ./nanoemu -H 2 -b demo.ino:24 examples/demo/demo.elf > out.txt 2> stats.txt || true
+        ./arduinoemu -H 2 -b demo.ino:24 examples/demo/demo.elf > out.txt 2> stats.txt || true
         cat stats.txt
         grep -q "breakpoint at" stats.txt
 
     - name: Serial-only mode (real time, stdin to RX)
       run: |
-        ( sleep 1; printf 'hello\n'; sleep 1 ) | ./nanoemu --serial -H 1.8 examples/demo/demo.hex > out.txt 2> stats.txt
+        ( sleep 1; printf 'hello\n'; sleep 1 ) | ./arduinoemu --serial -H 1.8 examples/demo/demo.hex > out.txt 2> stats.txt
         cat out.txt stats.txt
         grep -q "HELLO" out.txt
         grep -q "1.800 s simulated" stats.txt
 
     - name: Memory figures and --ram
       run: |
-        ./nanoemu -H 1 examples/demo/demo.elf > out.txt 2> stats.txt
+        ./arduinoemu -H 1 examples/demo/demo.elf > out.txt 2> stats.txt
         cat stats.txt
         grep -q "memory: RAM 2048 B" stats.txt
-        ./nanoemu -H 1 --ram 8K examples/demo/demo.elf > out.txt 2> stats.txt
+        ./arduinoemu -H 1 --ram 8K examples/demo/demo.elf > out.txt 2> stats.txt
         cat out.txt stats.txt
         grep -q "nanoemu demo - boot" out.txt
         grep -q "memory: RAM 8192 B" stats.txt

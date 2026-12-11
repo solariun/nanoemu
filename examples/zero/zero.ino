@@ -1,4 +1,4 @@
-// Arduino Zero / Genuino Zero example for nanoemu: blink, serial echo and println, analogRead, PWM, millis and
+// Arduino Zero / Genuino Zero example for arduinoemu: blink, serial echo and println, analogRead, PWM, millis and
 // a pin interrupt. examples/due/due.ino is the same sketch for the Arduino Due.
 struct Sample {
   uint16_t raw;

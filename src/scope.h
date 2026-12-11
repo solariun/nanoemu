@@ -1,16 +1,16 @@
-// nanoemu - the oscilloscope's signal side, no drawing: value logs for analog channels, sampling a channel into
+// arduinoEmu - the oscilloscope's signal side, no drawing: value logs for analog channels, sampling a channel into
 // bins over a time window (for the traces and the FFT), the FFT itself, trigger search and measurements.
 // Time is in CPU cycles (f_cpu per second). Digital channels are the pin logs of a Machine (0/1 levels);
 // analog channels are ValueLogs (ADC inputs set from the UI, watched variables written by the firmware).
 // Header-only: included by one translation unit per program.
-#ifndef NANOEMU_SCOPE_H
-#define NANOEMU_SCOPE_H
+#ifndef ARDUINOEMU_SCOPE_H
+#define ARDUINOEMU_SCOPE_H
 
 #include "ui_util.h"
 
 #include <complex>
 
-#include "nanoemu/machine.h"
+#include "arduinoemu/machine.h"
 
 namespace scope {
 
@@ -56,7 +56,7 @@ struct ValueLog {
 // ------------------------------------------------------------------ sampling
 // Pin `i`'s level at the start of each of n bins over [t0, t1) and the level changes inside each bin
 // (what LogicView draws). Bins before the oldest logged edge still get the level the log implies.
-inline void pin_levels(const nanoemu::Machine &m, int i, uint64_t t0, uint64_t t1, int n, std::vector<float> &level,
+inline void pin_levels(const arduinoemu::Machine &m, int i, uint64_t t0, uint64_t t1, int n, std::vector<float> &level,
                        std::vector<uint16_t> &changes) {
     level.assign(n > 0 ? n : 0, NAN);
     changes.assign(level.size(), 0);
@@ -78,7 +78,7 @@ inline void pin_levels(const nanoemu::Machine &m, int i, uint64_t t0, uint64_t t
 
 // The fraction of each of n bins over [t0, t1) that pin `i` spends high: the pin as a 0..1 signal,
 // box-filtered (no aliasing from a fast PWM sampled sparsely). Used for the FFT of digital channels.
-inline void pin_duty(const nanoemu::Machine &m, int i, uint64_t t0, uint64_t t1, int n, std::vector<float> &out) {
+inline void pin_duty(const arduinoemu::Machine &m, int i, uint64_t t0, uint64_t t1, int n, std::vector<float> &out) {
     out.assign(n > 0 ? n : 0, 0.f);
     if (n <= 0 || t1 <= t0) return;
     double per = (double)(t1 - t0) / n;
@@ -200,7 +200,7 @@ enum Edge { EDGE_OFF, EDGE_RISE, EDGE_FALL, EDGE_BOTH };
 static const char *const EDGE_NAME[4] = {"off", "rise", "fall", "both"};
 
 // The latest edge of pin `i` of the kind asked for with from < cycle <= limit.
-inline bool pin_trigger(const nanoemu::Machine &m, int i, Edge e, uint64_t from, uint64_t limit, uint64_t &at) {
+inline bool pin_trigger(const arduinoemu::Machine &m, int i, Edge e, uint64_t from, uint64_t limit, uint64_t &at) {
     if (e == EDGE_OFF || limit <= from) return false;
     uint64_t oldest = m.pcount[i] > m.plog_len ? m.pcount[i] - m.plog_len : 0;
     uint64_t k = m.log_idx(i, limit);

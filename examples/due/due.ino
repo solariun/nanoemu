@@ -1,4 +1,4 @@
-// Arduino Due example for nanoemu: blink, serial echo and println, analogRead, PWM, millis and
+// Arduino Due example for arduinoemu: blink, serial echo and println, analogRead, PWM, millis and
 // a pin interrupt. examples/zero/zero.ino is the same sketch for the Arduino Zero.
 struct Sample {
   uint16_t raw;

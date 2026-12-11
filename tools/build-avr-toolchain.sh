@@ -1,7 +1,7 @@
 #!/bin/sh
 # Build a native AVR toolchain (binutils + gcc + avr-libc) from official
 # sources. Useful on hosts where Arduino only ships x86_64 compiler binaries
-# (e.g. Apple Silicon without Rosetta). nanoemu itself does NOT need this.
+# (e.g. Apple Silicon without Rosetta). arduinoemu itself does NOT need this.
 #
 #   tools/build-avr-toolchain.sh              # installs into ~/.local/avr
 #   PREFIX=/opt/avr JOBS=4 tools/build-avr-toolchain.sh
